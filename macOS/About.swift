@@ -17,7 +17,8 @@ struct AboutRawLens: View {
                 .accessibilityHidden(true)
             Text("RawLens").font(.system(size:30,weight:.semibold,design:.rounded)).padding(.top,6)
             Text(version).font(.system(size:12)).foregroundStyle(.secondary).padding(.top,5)
-            Divider().padding(.vertical,21)
+            Button("检查更新"){UpdateController.shared.check()}.controlSize(.small).padding(.top,10)
+            Divider().padding(.vertical,16)
             Grid(alignment:.leading,horizontalSpacing:26,verticalSpacing:13) {
                 GridRow {
                     Text("macOS 版开发").foregroundStyle(.secondary)

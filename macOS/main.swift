@@ -36,6 +36,7 @@ class Delegate:NSObject,NSApplicationDelegate {
             if w.title != title {w.title=title}
         }
         menus()
+        UpdateController.shared.start()
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.flagsChanged]){ [weak self] e in
             guard let self,e.window==self.window,self.window.isKeyWindow,self.window.attachedSheet==nil,NSApp.modalWindow==nil else{return e}
             if e.type == .flagsChanged {self.s.view.modifierChanged();return e}
@@ -69,6 +70,7 @@ class Delegate:NSObject,NSApplicationDelegate {
         }
         let a=menu("RawLens")
         a.addItem(withTitle:"关于 RawLens",action:#selector(about),keyEquivalent:"").target=self
+        a.addItem(withTitle:"检查更新…",action:#selector(checkUpdates),keyEquivalent:"").target=self
         a.addItem(.separator())
         a.addItem(withTitle:"隐藏 RawLens",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         a.addItem(withTitle:"退出 RawLens",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
@@ -90,6 +92,7 @@ class Delegate:NSObject,NSApplicationDelegate {
         help.addItem(withTitle:"Metal 设备与状态",action:#selector(device),keyEquivalent:"").target=self
         NSApp.mainMenu=bar
     }
+    @MainActor @objc func checkUpdates(){UpdateController.shared.check()}
     @objc func device(){s.alert("Metal",RLMetalStatus())}
     @objc func clearRecent(){s.forgetRecent()}
     @objc func closeFolder(){s.closeFolder()}

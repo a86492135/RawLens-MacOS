@@ -77,6 +77,12 @@ struct Home:View {
             }
         }.background(RadialGradient(colors:[Color.blue.opacity(0.18),.clear],center:UnitPoint(x:0.5,y:0.24),startRadius:1,endRadius:330))
         .background(GlassLight())
+        .overlay(alignment:.topTrailing) {
+            Button { UpdateController.shared.check() } label: {
+                Label("检查更新",systemImage:"arrow.triangle.2.circlepath")
+                    .font(.system(size:12,weight:.medium)).padding(.horizontal,12).padding(.vertical,7).panel(16)
+            }.buttonStyle(.plain).padding(18)
+        }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didMountNotification)){_ in disks.revision+=1}
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didUnmountNotification)){_ in disks.revision+=1}
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didRenameVolumeNotification)){_ in disks.revision+=1}

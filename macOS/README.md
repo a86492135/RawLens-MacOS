@@ -1,4 +1,4 @@
-# RawLens for macOS 2.0.10
+# RawLens for macOS 2.0.11
 
 **macOS 版作者　Jingtian.W**　·　[使用指南](../README.md)　·　[第三方组件](../THIRD_PARTY.md)
 
@@ -21,6 +21,13 @@ bash macOS/Tests/run.sh
 - raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
 - 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。其他机身、压缩变体及 CR3、NEF、RAF 尚未做完整回归。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+
+## 2.0.11 应用内更新
+
+- 首页、应用菜单和关于窗口共用一个更新面板。默认启动后在后台查询 GitHub Releases，按 24 小时间隔限制自动检查，手动检查可随时使用。关闭窗口会取消当前请求。
+- 从 a86492135/RawLens-MacOS 的最新正式版读取三段数字版本号。发布时使用 vX.Y.Z 标签，将 RawLens-X.Y.Z-arm64.dmg 作为附件上传。只接受提供 SHA-256 摘要的对应安装包，过滤预发布版和旧版。API 受限时，应用从同一仓库的 /releases/latest 跳转解析正式发布页，并用 HEAD 查询附件大小。为支持这条备用路径，发布正文需写明完整的 DMG 文件名，再单列一段 **DMG SHA-256**，下一段用行内代码标记 64 位十六进制摘要。
+- 点击「下载新版」才会发起下载。校验文件大小和 SHA-256，保留系统下载隔离属性，保存到下载文件夹。复用相同文件，重名且内容不同则另存。安装需用户在访达中完成。
+- Tests/UpdateChecks.swift 使用本地模拟数据验证版本比较、附件来源、校验失败、下载隔离及重名处理，不访问 GitHub 或用户的下载文件夹。
 
 ## 2.0.10 预览曝光与细节
 

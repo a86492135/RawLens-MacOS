@@ -3,8 +3,9 @@
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>RawLens</string>
 <key>CFBundleDisplayName</key><string>RawLens</string>
-<key>CFBundleVersion</key><string>6</string>
-<key>CFBundleShortVersionString</key><string>2.0.10</string>
+<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>2.0.11</string>
+<key>NSDownloadsFolderUsageDescription</key><string>将你选择下载的 RawLens 安装包保存到下载文件夹</string>
 <key>CFBundleIdentifier</key><string>org.rawlens.mac.desktop</string>
 <key>CFBundleExecutable</key><string>RawLens</string>
 <key>CFBundleIconFile</key><string>RawLens.icns</string>
