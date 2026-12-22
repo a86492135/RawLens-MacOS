@@ -13,7 +13,7 @@ RawLens 自有代码采用 [GPL-3.0-only](LICENSE)。下列项目保留各自版
 | --- | --- |
 | [crx.cpp](third_party/LibRaw-0.22.3/src/decoders/crx.cpp) | 优化 CRX 位读取、并行处理和 GPU 重建接口 |
 | [decoders_dcraw.cpp](third_party/LibRaw-0.22.3/src/decoders/decoders_dcraw.cpp) | 让各解码实例单独持有位读取状态 |
-| [decoders_libraw_dcrdefs.cpp](third_party/LibRaw-0.22.3/src/decoders/decoders_libraw_dcrdefs.cpp) | 2026-12-22，macOS 版为部分索尼无损 ARW 增加 512 × 512 分块并行解包，保留串行路径 |
+| [decoders_libraw_dcrdefs.cpp](third_party/LibRaw-0.22.3/src/decoders/decoders_libraw_dcrdefs.cpp) | 2026-12-22，macOS 版为部分索尼无损 ARW 增加 512 × 512 分块并行解包，保留串行路径。2026-12-23，优化符合条件的 14 位分块的字节去填充和熵解码，保留原有并行读法作为回退 |
 | [dng.cpp](third_party/LibRaw-0.22.3/src/decoders/dng.cpp) | 为符合条件的无损 JPEG RGB DNG 分块引入并行解包 |
 
 ## 技术参考与工具
