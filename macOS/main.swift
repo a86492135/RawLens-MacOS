@@ -1,0 +1,105 @@
+import AppKit
+import SwiftUI
+import Combine
+
+class Delegate:NSObject,NSApplicationDelegate {
+    var window:NSWindow!
+    let s=Session()
+    var monitor:Any?
+    var incoming:URL?
+    var observer:AnyCancellable?
+    func applicationDidFinishLaunching(_ notification:Notification){
+        let w=NSWindow(contentRect:NSRect(x:0,y:0,width:1220,height:780),styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+        window=w
+        w.title="RawLens";w.titlebarAppearsTransparent=true
+        w.styleMask.remove(.fullSizeContentView)
+        w.appearance=NSAppearance(named:.darkAqua)
+        w.backgroundColor=NSColor(white:0.113,alpha:1)
+        w.isReleasedWhenClosed=false
+        w.contentView=NSHostingView(rootView:Workbench(s:s))
+        w.minSize=NSSize(width:880,height:560)
+        if let screen=NSScreen.main?.visibleFrame {
+            w.setContentSize(NSSize(width:min(1260,screen.width*0.93),height:min(830,screen.height*0.90)))
+        }
+        w.center();w.setFrameAutosaveName("RawLensDesktop")
+        s.showWindow={ [weak self] in self?.show() }
+        observer=s.objectWillChange.receive(on:DispatchQueue.main).sink { [weak self] in
+            guard let self else{return}
+            let name=self.s.url?.lastPathComponent ?? self.s.folder?.lastPathComponent
+            let title=name.map{$0+"  —  RawLens"} ?? "RawLens"
+            if w.title != title {w.title=title}
+        }
+        menus()
+        monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){ [weak self] e in
+            guard let self,e.window==self.window,self.window.isKeyWindow,self.window.attachedSheet==nil,NSApp.modalWindow==nil else{return e}
+            return self.s.handle(e) ? nil:e
+        }
+        show()
+        if s.opts.metal {
+            DispatchQueue.global(qos:.utility).async { _ = RLMetalStatus() }
+        }
+        if let failure=s.marks.failure{s.alert("标记读取失败",failure)}
+        if let incoming{s.open(incoming)}
+        else if CommandLine.arguments.count>1,CommandLine.arguments[1].hasPrefix("/") {
+            s.open(URL(fileURLWithPath:CommandLine.arguments[1]))
+        }
+    }
+    func show(){window?.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {show();return true}
+    func application(_ sender:NSApplication,open urls:[URL]){
+        guard let first=urls.first else{return}
+        if window==nil {incoming=first}else{s.open(first)}
+    }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        if s.busy {
+            let a=NSAlert();a.messageText="正在处理文件，确定退出吗？";a.informativeText="退出会中断当前操作。"
+            a.addButton(withTitle:"继续等待");a.addButton(withTitle:"退出")
+            if a.runModal() != .alertSecondButtonReturn {return .terminateCancel}
+        }
+        return .terminateNow
+    }
+    func menus(){
+        let bar=NSMenu()
+        func menu(_ name:String)->NSMenu{
+            let m=NSMenu(title:name);let item=NSMenuItem();bar.addItem(item);item.submenu=m;return m
+        }
+        let a=menu("RawLens")
+        a.addItem(withTitle:"关于 RawLens",action:#selector(about),keyEquivalent:"").target=self
+        a.addItem(.separator())
+        a.addItem(withTitle:"隐藏 RawLens",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        a.addItem(withTitle:"退出 RawLens",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let f=menu("文件")
+        f.addItem(withTitle:"打开照片或文件夹…",action:#selector(choose),keyEquivalent:"o").target=self
+        f.addItem(withTitle:"在访达中显示",action:#selector(reveal),keyEquivalent:"r").target=self
+        f.addItem(withTitle:"复制已保留的原片…",action:#selector(exportPhotos),keyEquivalent:"e").target=self
+        f.addItem(withTitle:"关闭文件夹",action:#selector(closeFolder),keyEquivalent:"").target=self
+        f.addItem(withTitle:"清除最近记录",action:#selector(clearRecent),keyEquivalent:"").target=self
+        f.addItem(withTitle:"关闭窗口",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        let v=menu("显示")
+        v.addItem(withTitle:"适应窗口",action:#selector(fit),keyEquivalent:"0").target=self
+        v.addItem(withTitle:"实际像素",action:#selector(actual),keyEquivalent:"1").target=self
+        v.addItem(withTitle:"显示或隐藏信息",action:#selector(toggle),keyEquivalent:"i").target=self
+        v.addItem(withTitle:"进入全屏幕",action:#selector(NSWindow.toggleFullScreen(_:)),keyEquivalent:"f").keyEquivalentModifierMask=[.command,.control]
+        let help=menu("帮助")
+        help.addItem(withTitle:"选片快捷键",action:#selector(keys),keyEquivalent:"?").target=self
+        help.addItem(withTitle:"Metal 设备与状态",action:#selector(device),keyEquivalent:"").target=self
+        NSApp.mainMenu=bar
+    }
+    @objc func device(){s.alert("Metal",RLMetalStatus())}
+    @objc func clearRecent(){s.forgetRecent()}
+    @objc func closeFolder(){s.closeFolder()}
+    @objc func choose(){s.choose()}
+    @objc func reveal(){s.reveal()}
+    @objc func exportPhotos(){s.copyKept()}
+    @objc func fit(){s.view.setZoom(nil)}
+    @objc func actual(){s.view.setZoom(1)}
+    @objc func toggle(){s.info.toggle()}
+    private lazy var aboutWindow = AboutPanel()
+    @objc func about(){aboutWindow.makeKeyAndOrderFront(nil)}
+    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n双击切换缩放，滚轮或捏合缩放，拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nT / L　切换曲线 / 锁定 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n星级不会自动添加保留标记。")}
+}
+let app=NSApplication.shared
+let delegate=Delegate()
+app.delegate=delegate
+app.setActivationPolicy(.regular)
+app.run()
