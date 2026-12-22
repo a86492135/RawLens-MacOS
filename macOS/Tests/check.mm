@@ -2,6 +2,38 @@
 #include <cassert>
 #include <cstdio>
 #include <cmath>
+#include "../Detail.h"
+#include "../raw_engine.h"
+static void checkDetail(NSString* path,RLSettings s) {
+    s.metal=false;s.locked=2048;s.sharpen=true;
+    double sigma[3],mean[3],edge[3];
+    for(int k=0;k<3;k++)@autoreleasepool{
+        s.luma=k!=0;s.exposureThirds=k==2?1:0;
+        RLFrame *f=RLDecode(path,s);
+        assert(f.image);
+        CFDataRef data=CGDataProviderCopyData(CGImageGetDataProvider(f.image));
+        auto bytes=CFDataGetBytePtr(data);
+        double sum=0,ss=0,n=0,contrast=0;
+        for(int y=16;y<496;y++){
+            auto row=bytes+y*CGImageGetBytesPerRow(f.image);
+            auto light=[&](int x){return .2126*row[4*x+2]+.7152*row[4*x+1]+.0722*row[4*x];};
+            contrast+=light(386)-light(381);
+            for(int x=16;x<360;x++){double a=light(x);sum+=a;ss+=a*a;n++;}
+        }
+        CFRelease(data);
+        mean[k]=sum/n;sigma[k]=sqrt(ss/n-mean[k]*mean[k]);edge[k]=contrast/480;
+        NSLog(@"luma %d EV thirds %d mean %.3f std %.3f edge %.3f",s.luma,s.exposureThirds,mean[k],sigma[k],edge[k]);
+    }
+    assert(sigma[1]<sigma[0] && fabs(edge[1]/edge[0]-1)<.02 && mean[2]>mean[1]);
+    assert(detailDelta(92,60,92,92,92,78,9,true)>0);
+    assert(detailDelta(93,92,92,92,92,78,9,true)<0);
+    for(int step=-3;step<=3;step++){
+        std::vector<float> curve;
+        BuildAgxYLut(8,curve,step);
+        assert(curve.size()==65536 && std::is_sorted(curve.begin(),curve.end()));
+        assert(curve.front()>=0 && curve.back()<=1 && curve[62000]<curve.back());
+    }
+}
 static void checkChroma(NSString* path,RLSettings s) {
     s.sharpen=false;s.locked=2048;
     double sigma[2],contrast[2];
@@ -35,7 +67,7 @@ int main(int argc, char **argv){@autoreleasepool{
     for(int i=1;i<argc;i++){
         if([@(argv[i]) hasSuffix:@"/Chroma.dng"]){
             RLSettings t={YES,YES,NO,NO,NO,NO,NO,11,1,0};
-            checkChroma(@(argv[i]),t);t.metal=false;checkChroma(@(argv[i]),t);continue;
+            checkDetail(@(argv[i]),t);checkChroma(@(argv[i]),t);t.metal=false;checkChroma(@(argv[i]),t);continue;
         }
         for(int pass=0;pass<4;pass++)@autoreleasepool{
             s.metal=pass==0; s.tone=pass==2?0:1;s.demosaic=pass!=3;s.locked=pass==1?2048:0;

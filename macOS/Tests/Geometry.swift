@@ -8,6 +8,12 @@ import AppKit
             for pixels in [CGSize(width:8256,height:5504),CGSize(width:4000,height:6000),CGSize(width:200,height:125)]{
                 let g=PhotoGeometry(size:CGSize(width:992,height:701),image:pixels,backing:scale)
                 let r=g.rect(nil,center)
+                let target=g.inspectionZoom
+                precondition(g.limit(target)==target)
+                precondition(g.fit<1 ? target==1 : target==g.fit*2)
+                let inspected=g.rect(target,center)
+                if target==1 {precondition(inspected.width*scale==pixels.width)}
+                precondition(g.rect(nil,g.anchor(from:inspected,at:.zero,to:nil))==r)
                 precondition(r.width<=992.001 && r.height<=701.001)
                 precondition(abs(r.width-992)<0.001 || abs(r.height-701)<0.001)
                 precondition(g.limit(g.fit*0.99)==nil && g.limit(g.fit)==nil)
