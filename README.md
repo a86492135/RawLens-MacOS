@@ -5,8 +5,8 @@
 <p align="center"><strong>放大看焦点，左右比连拍，一键留下原片。</strong></p>
 <p align="center">macOS 版作者 <strong>Jingtian.W</strong>　·　Apple Silicon　·　macOS 13+</p>
 <p align="center">
-  <a href="https://github.com/a86492135/RawLens-macOS/releases/download/v2.0.9/RawLens-2.0.9-arm64.dmg"><strong>下载 2.0.9 安装镜像（DMG）</strong></a>
-  　·　<a href="https://github.com/a86492135/RawLens-macOS/releases/tag/v2.0.9">更新记录与校验值</a>
+  <a href="https://github.com/a86492135/RawLens-macOS/releases/download/v2.0.10/RawLens-2.0.10-arm64.dmg"><strong>下载 2.0.10 安装镜像（DMG）</strong></a>
+  　·　<a href="https://github.com/a86492135/RawLens-macOS/releases/tag/v2.0.10">更新记录与校验值</a>
   　·　<a href="macOS/使用说明.txt">完整使用说明</a>
 </p>
 
@@ -15,7 +15,7 @@
 ## 第一次使用
 
 1. **安装**　打开 DMG，把 RawLens 拖到右侧「应用程序」，等复制完成后推出磁盘映像。升级前先退出旧版，出现同名提示时选「替换」。
-2. **打开一组照片**　从「应用程序」启动 RawLens。把文件夹拖到首页，或点磁盘、存储卡选择目录。也可以按 <kbd>⌘</kbd> <kbd>O</kbd> 直接打开一张照片。
+2. **打开一组照片**　从「应用程序」启动 RawLens。把文件夹拖到首页，或点「选择照片或文件夹」。也可以从磁盘、存储卡选择目录。按 <kbd>⌘</kbd> <kbd>O</kbd> 直接打开一张照片。
 3. **等全尺寸显影完成**　主图会先显示预览。等「正在解码全尺寸」提示消失，再判断焦点、噪点和色彩。
 
 应用使用本地临时签名，未经 Apple 公证，首次打开可能受到系统限制。仅支持 Apple 芯片的 Mac。也可以[从源码构建](macOS/README.md)。
@@ -46,7 +46,7 @@
 <details>
 <summary><strong>画面偏暗，或同一组连拍忽明忽暗怎么办？</strong></summary>
 
-在右栏「显影与预览」中调整「预览曝光」。默认 +1/3 EV，每次变化 1/3 档，范围为 −1 至 +1 EV，点击数值归零。按 <kbd>L</kbd> 锁定当前增益，再按一次恢复自动测光。调整只影响预览，复制时仍得到原文件。
+在右栏「显影与预览」中调整「预览曝光」。默认 +0.60 EV，右栏的加减按钮每次微调 0.10 EV，范围为 −1 至 +1 EV。点击数值归零。升级时会保留手动设置，想用新默认值可在设置的「预览曝光」中选「+0.60 EV 默认」。按 <kbd>L</kbd> 锁定当前增益，再按一次恢复自动测光。调整只影响预览，复制时仍得到原文件。
 
 </details>
 
@@ -66,11 +66,11 @@
 
 </details>
 
-## 2.0.9 有哪些变化
+## 2.0.10 有哪些变化
 
-- **细节**　Metal 按边缘方向重建 Bayer 色彩，保留高光颜色。CPU 与 Metal 共同改进细线识别和强边缘处理。放大检查高像素照片时，视口直接取用全尺寸图像的对应区域。
-- **浏览**　网格显示星级，单张切换和胶片条滚动加入缓动。快速连翻时缩短等待，系统开启「减少动态效果」时关闭相应动画。右侧参数分组显示，评分与保留按钮固定在底部。
-- **解包**　M1 Max 上两张 Sony α1 II 无损 ARW 的解包中位数分别从 101 降到 72 毫秒、从 99 降到 62 毫秒。两张图的传感器数据都与旧版逐字节一致。结果只适用于本次样片和解包阶段。
+- **预览曝光**　默认提高到 +0.60 EV。单张模式下可以按 0.10 EV 微调，已有的手动曝光设置仍会保留。
+- **噪点和细节**　略微加强暗部亮度降噪和彩噪抑制，增加连续细线的锐化力度，保留强边缘的锐化上限。仅影响 RAW 预览。
+- **首页**　拖入照片或文件夹即可开始选片。也可以点击「选择照片或文件夹」从磁盘打开。
 
 [构建与测试方法](macOS/README.md)　·　[回归测试](macOS/Tests/README.md)　·　[全部版本](https://github.com/a86492135/RawLens-macOS/releases)
 
