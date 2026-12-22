@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 726" width="1200" height="726" role="img" aria-labelledby="title desc">
+  <title id="title">RawLens 单张模式操作示意</title>
+  <desc id="desc">从顶栏切换网格。点主图的山峰检查细节，在胶片条切换照片，在右侧打星并标记保留。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".8"><stop stop-color="#112e44"/><stop offset=".5" stop-color="#111a2d"/><stop offset="1" stop-color="#2c2548"/></linearGradient>
+    <linearGradient id="sky" x2=".1" y2="1"><stop stop-color="#254884"/><stop offset=".48" stop-color="#7daed3"/><stop offset=".78" stop-color="#ffbc92"/><stop offset="1" stop-color="#ffdbb6"/></linearGradient>
+    <linearGradient id="rock" x2="0" y2="1"><stop stop-color="#566c98"/><stop offset="1" stop-color="#1d3158"/></linearGradient>
+    <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#c8b3ac"/><stop offset=".14" stop-color="#7693a6"/><stop offset="1" stop-color="#1a3654"/></linearGradient>
+    <linearGradient id="panel" x2=".3" y2="1"><stop stop-color="#173852"/><stop offset=".5" stop-color="#1b263a"/><stop offset="1" stop-color="#272b51"/></linearGradient>
+    <radialGradient id="sun"><stop stop-color="#ffdeae" stop-opacity=".85"/><stop offset="1" stop-color="#ffcc92" stop-opacity="0"/></radialGradient>
+    <clipPath id="window"><rect x="32" y="28" width="1136" height="666" rx="20"/></clipPath>
+    <clipPath id="thumb"><rect width="113" height="71" rx="8"/></clipPath>
+    <g id="scene">
+      <rect width="804" height="504" fill="url(#sky)"/>
+      <ellipse cx="610" cy="247" rx="205" ry="190" fill="url(#sun)"/>
+      <circle cx="610" cy="224" r="39" fill="#fff1c9"/>
+      <path d="M422 117l92-6 52 1-64 4zM504 137l135-8 73 4-64 1zM33 184l181-14 73 2-197 12zM713 177l91-10v3z" fill="#ecf1fa" opacity=".63"/>
+      <path d="M0 289L83 211l28 22 36-22 76 58 150-43 68 62 74-34 71 41 76-57 20 6 57-45 65 52V412H0Z" fill="#7c859e"/>
+      <path d="M0 289l76-35 45 8 77-62 23 6 72-94 18 11 20-22 55 69 20-5 31 47 24 9 48 49 33-6 106 86 156-59v121H0Z" fill="url(#rock)"/>
+      <path d="M103 277l95-77 23 6 72-94 18 11 20-22-29 58-19-12-33 56-48 31 7-21-36 17zM331 101l55 69 20-5 31 47 24 9 48 49-72-34-36-40-16 4-14-20-44-18 13 42-38-45z" fill="#fff1e1"/>
+      <path d="M331 101l-5 50 45 29-20-30 35 20zM406 165l-5 31 36 40 27 8-27-32zM293 112l9 47-19-12-33 56 12-37z" fill="#f7b598"/>
+      <path d="M331 101l-29 58-18 66-47 24 34-9-65 73 78-58 22-76zM340 204l-13-42 44 18-29-6 29 56 35 18zM202 234l48-31-50 61-34 20z" fill="#a4b8cf"/>
+      <path d="M367 234l65 25 92 64-100-44 21 20zM0 287l84-32-20 25 67-12 115 66 91-52 140 64 78-21 122-48 32 9 95-34v152H0Z" fill="#293f63"/>
+      <path d="M0 300l191 50 65 5 117-34 68 20 37-9 72 26 154-46 100 26v61H0Z" fill="#182c47"/>
+      <path d="M0 384H804V504H0Z" fill="url(#lake)"/>
+      <path d="M0 384l208 68 104 9 118-47 52 16 143-46zM804 384l-117 49-82-12-88 50-84 33h371z" fill="#284263" opacity=".42"/>
+      <path d="M0 349l186 27 108 10 117 6H0ZM804 344l-185 36-58 1-91 13h334zM0 434l137 13 69 32 99 25H0ZM804 422l-109 49-194 33h303z" fill="#101e33"/>
+      <path d="M214 396h215m-151 8h69m94-6h117m-41 10h58m-163 11h117m-275 25h133m43 7h91m-182 13h54m-39 14h118" stroke="#d5dbda" stroke-width="1.5" opacity=".46"/>
+    </g>
+    
+    <g id="pin"><circle r="20" fill="#0e1627" stroke="#fff" stroke-width="2.5"/><circle r="16" fill="#146df2"/></g>
+    <style>
+      text {font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;fill:#f6f8ff;font-weight:550}
+      .muted {fill:#b8cade;font-size:15px;font-weight:400}
+      .card {fill:#d2e4ff;fill-opacity:.075;stroke:#d9eaff;stroke-opacity:.23}
+      .num {font-size:20px;text-anchor:middle;font-weight:700}
+    </style>
+  </defs>
+  <rect width="1200" height="726" fill="url(#bg)" rx="24"/>
+  <g clip-path="url(#window)">
+    <rect x="32" y="28" width="1136" height="666" fill="#10131c"/>
+    <circle cx="61" cy="58" r="7" fill="#ff665c"/><circle cx="84" cy="58" r="7" fill="#ffc654"/><circle cx="107" cy="58" r="7" fill="#32cd74"/>
+    <text x="148" y="64" font-size="17">全部照片  ﹀</text>
+    <text x="553" y="55" text-anchor="middle" font-size="17">RIDGE_024.ARW</text>
+    <text x="553" y="75" text-anchor="middle" class="muted">24 / 86　 ·　 ARW</text>
+    <rect x="865" y="41" width="104" height="35" rx="18" class="card"/>
+    <path d="M885 51h6v6h-6zM895 51h6v6h-6zM885 61h6v6h-6zM895 61h6v6h-6z" fill="none" stroke="#fff"/>
+    <text x="913" y="65" font-size="17">网格</text><text x="1003" y="65" font-size="18">−　 24%　 ＋</text>
+    <use xlink:href="#scene" x="32" y="88"/>
+    <g stroke="#fff" stroke-width="2" opacity=".9" fill="none"><path d="M316 179v-21h21m51 0h21v21m0 44v21h-21m-51 0h-21v-21"/></g>
+    <g transform="translate(836,88)">
+      <rect width="332" height="606" fill="url(#panel)"/>
+      <text x="22" y="37" font-size="20">RIDGE_024.ARW</text>
+      <text x="22" y="64" class="muted" style="fill:#83dbea">ARW RAW　 ·　 GPU　 ·　 14 bit</text>
+      <rect x="20" y="82" width="292" height="118" rx="16" class="card"/>
+      <g opacity=".65"><path d="M34 178Q70 173 82 145T99 116T110 149T169 171L256 178Z" fill="#ff767a"/>
+      <path d="M34 178Q79 174 107 165C119 161 134 95 150 118S176 162 183 166L281 178Z" fill="#4ae4ac"/>
+      <path d="M34 178Q137 176 174 151C194 139 202 150 212 112S231 153 239 165L284 178Z" fill="#409afa"/></g>
+      <path d="M34 178C109 159 95 163 140 142S165 167 196 154 208 174 296 178" stroke="#fff" fill="none" stroke-width="1.7"/>
+      <text x="22" y="233" font-size="17">曝光</text>
+      <rect x="20" y="248" width="292" height="125" rx="16" class="card"/>
+      <path d="M166 260v101M34 310h264" stroke="#fff" opacity=".16"/>
+      <g class="muted"><text class="muted" x="42" y="272">焦距</text><text class="muted" x="189" y="272">光圈</text><text class="muted" x="42" y="335">快门</text><text class="muted" x="189" y="335">ISO</text></g>
+      <g font-size="19"><text x="42" y="296">85 mm</text><text x="189" y="296">ƒ/8</text><text x="42" y="358">1/500 s</text><text x="189" y="358">100</text></g>
+      <text x="22" y="410" font-size="17">拍摄参数</text>
+      <rect x="20" y="426" width="292" height="50" rx="13" class="card"/>
+      <text x="40" y="457" class="muted">输出尺寸</text><text x="290" y="457" text-anchor="end" font-size="16">8640 × 5760</text>
+      <text x="22" y="521" class="muted">评分</text><text x="78" y="522" style="fill:#ffd351;font-size:23px">★ ★ ★ ★ ☆</text>
+      <rect x="20" y="546" width="143" height="42" rx="21" fill="#1278ed"/>
+      <text x="91" y="573" text-anchor="middle" font-size="17">保留图片  Q</text>
+      <rect x="175" y="546" width="137" height="42" rx="21" class="card"/>
+      <text x="244" y="573" text-anchor="middle" style="font-size:17px;fill:#ff969b">删除图片</text>
+    </g>
+    <rect x="47" y="603" width="774" height="81" rx="16" fill="url(#bg)"/>
+    <text x="66" y="637" font-size="18">86 张</text><text x="66" y="661" class="muted">保留 8</text>
+    <g transform="translate(148,608)" opacity=".57"><g clip-path="url(#thumb)"><use xlink:href="#scene" transform="scale(.141)"/></g></g><g transform="translate(282,608)" opacity=".77"><g clip-path="url(#thumb)"><use xlink:href="#scene" transform="scale(.141)"/></g></g><g transform="translate(416,608)"><g clip-path="url(#thumb)"><use xlink:href="#scene" transform="scale(.141)"/></g></g><g transform="translate(550,608)" opacity=".81"><g clip-path="url(#thumb)"><use xlink:href="#scene" transform="scale(.141)"/></g></g><g transform="translate(684,608)" opacity=".58"><g clip-path="url(#thumb)"><use xlink:href="#scene" transform="scale(.141)"/></g></g>
+    <rect x="413" y="605" width="119" height="77" rx="11" stroke="#65b4ff" fill="none" stroke-width="4"/>
+    <g class="num">
+      <use xlink:href="#pin" x="841" y="58"/><text x="841" y="65">1</text>
+      <use xlink:href="#pin" x="413" y="158"/><text x="413" y="165">2</text>
+      <use xlink:href="#pin" x="531" y="607"/><text x="531" y="614">3</text>
+      <use xlink:href="#pin" x="1120" y="603"/><text x="1120" y="610">4</text>
+    </g>
+  </g>
+  <rect x="32" y="28" width="1136" height="666" rx="20" fill="none" stroke="#b0c4ef" stroke-opacity=".28"/>
+</svg>
