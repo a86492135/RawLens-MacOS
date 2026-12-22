@@ -11,8 +11,8 @@ struct DecodeOptions {
     bool noiseReduction = false;
     int nrThreshold = 100;
     bool sharpen = true;
-    int sharpenAmount = 78;
-    int exposureThirds = 1;
+    int sharpenAmount = 86;
+    double exposureEV = 0.60;
     bool luma = true;
     int colorMode = 0;
     int tone = 1;              // 0=RawLens 场景曲线, 1=AgX（默认）
@@ -88,7 +88,7 @@ void BuildDisplayLut(std::vector<uint16_t> &lut);
 // 进程内只构建一次；yLut 按图像的场景曝光增益构建。
 // 增益把画面中灰放到 AgX 的 0.18 场景参考点，传感器满量程仍留在 AgX 的
 // log 域内，由 AgX 原生 shoulder 做高光 rolloff，不做 AgX 前硬裁切。
-void BuildAgxYLut(float sceneGain, std::vector<float> &yLut, int thirds=0);
+void BuildAgxYLut(float sceneGain, std::vector<float> &yLut, double exposureEV=0);
 const std::vector<uint16_t> &GetAgxOetf();
 // 去马赛克后的 16-bit 线性 RGB：stride-4 采样、Rec.709 亮度、256 bin 直方图。
 // CPU 与 CUDA 使用完全相同的采样网格和整数公式，保证两边增益一致。

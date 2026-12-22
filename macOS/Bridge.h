@@ -5,7 +5,7 @@ typedef struct {
     bool metal, demosaic, sharpen, embedded, dcp, xtrans, noise;
     int quality, tone, locked;
     bool disableChroma;
-    int exposureThirds;
+    double exposureEV;
     bool luma;
 } RLSettings;
 @interface RLFrame : NSObject

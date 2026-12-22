@@ -17,7 +17,7 @@ struct Engine {
     // time display starts, so the same scratch buffer serves both passes.
     id<MTLBuffer> scratch=nil, linear=nil, curve=nil, agxEncoding=nil, rawEncoding=nil;
     float lastGain=-1;
-    int lastThirds=0;
+    double lastEV=0;
     uint64_t frame=0;
     void recycleLater(){
         uint64_t ticket=++frame;
@@ -103,10 +103,10 @@ bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) try {
     float gain=1;int p50=-1;
     if(p.tone){
         gain=opt.lockedGain?opt.lockedGain/1024.f:SceneGainFromHistogram(hist,((p.w+3)/4)*((p.h+3)/4),&p50);
-        if(!e.curve || e.lastGain!=gain || e.lastThirds!=opt.exposureThirds){
+        if(!e.curve || e.lastGain!=gain || e.lastEV!=opt.exposureEV){
             std::vector<float> y;
-            BuildAgxYLut(gain,y,opt.exposureThirds);
-            e.lastThirds=opt.exposureThirds;
+            BuildAgxYLut(gain,y,opt.exposureEV);
+            e.lastEV=opt.exposureEV;
             e.curve=upload(y.data(),4*y.size());
             e.lastGain=gain;
         }

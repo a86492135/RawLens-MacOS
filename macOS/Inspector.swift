@@ -130,12 +130,12 @@ struct Inspector:View {
                 HStack(spacing:10){
                     Text("预览曝光").foregroundStyle(.secondary)
                     Spacer()
-                    Button{ s.change{$0.exposureThirds=$0.ev-1} }label:{Image(systemName:"minus.circle").frame(width:20,height:22)}
-                        .disabled(s.opts.ev <= -3).help("减少 1/3 EV")
-                    Button(Options.evText(s.opts.ev)){s.change{$0.exposureThirds=0}}
+                    Button{ s.change{$0.stepExposure(-1)} }label:{Image(systemName:"minus.circle").frame(width:20,height:22)}
+                        .disabled(s.opts.ev <= -1).help("降低预览曝光  0.10 EV")
+                    Button(Options.evText(s.opts.ev)){s.change{$0.ev=0}}
                         .monospacedDigit().frame(width:64).help("重置为 0 EV")
-                    Button{ s.change{$0.exposureThirds=$0.ev+1} }label:{Image(systemName:"plus.circle").frame(width:20,height:22)}
-                        .disabled(s.opts.ev>=3).help("增加 1/3 EV")
+                    Button{ s.change{$0.stepExposure(1)} }label:{Image(systemName:"plus.circle").frame(width:20,height:22)}
+                        .disabled(s.opts.ev>=1).help("提高预览曝光  0.10 EV")
                 }.font(.system(size:13)).buttonStyle(.plain).padding(.vertical,10)
             }
         }.padding(.horizontal,16).panel(18)

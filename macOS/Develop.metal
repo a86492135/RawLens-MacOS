@@ -200,7 +200,7 @@ float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c
     float y=dot(c,coeff);
     float strength=saturate(sqrt(float(f.chromaISO)/6400.f));
     float shadow=1.f-smoothstep(.01f,.24f,y);
-    float sigma=(.011f+.079f*strength)*sqrt(y+.012f);
+    float sigma=(.0115f+.083f*strength)*sqrt(y+.012f);
     float inv=1.f/(sigma*sigma);
     float3 delta=0;
     float mass=1;
@@ -214,7 +214,7 @@ float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c
         float wt=(j<4?1.f:(j<8?.8f:.62f))/(r*r);
         delta+=wt*dc;mass+=wt;
     }
-    delta*=min(1.f,.39f+.60f*strength+.32f*shadow)/mass;
+    delta*=min(1.f,.44f+.60f*strength+.32f*shadow)/mass;
     // Reduce the correction uniformly if it would clip any channel.
     float3 room=select(c,1.f-c,delta>0.f);
     float3 ratio=room/max(abs(delta),1.e-9f);

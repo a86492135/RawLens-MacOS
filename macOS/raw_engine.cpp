@@ -430,8 +430,8 @@ static double AgxSigmoid(double x) {
     return sgn * scale * e + py;
 }
 
-void BuildAgxYLut(float sceneGain, std::vector<float> &yLut,int thirds) {
-    const double factor=std::exp2(std::clamp(thirds,-3,3)/3.0);
+void BuildAgxYLut(float sceneGain, std::vector<float> &yLut,double exposureEV) {
+    const double factor=std::exp2(std::clamp(exposureEV,-1.0,1.0));
     const double sceneWhite=.18*std::exp2(6.5);
     yLut.resize(65536);
     if (!(sceneGain > 0.0f)) sceneGain = 1.0f;
@@ -766,10 +766,10 @@ static void CleanChromaHalf(ushort (*src)[4], int w, int h, int colors, float is
     if (colors < 3 || w < 16 || h < 16) return;
     const bool strong = iso > 3200.0f;
     const int R = strong ? 6 : (iso>=800 ? 4 : 2);
-    const float blend=std::min(1.f,.39f+.68f*std::sqrt(std::max(0.f,iso)/3200.f));
-    const float ss = strong ? 3.2f : 2.4f;
+    const float blend=std::min(1.f,.44f+.68f*std::sqrt(std::max(0.f,iso)/3200.f));
+    const float ss = strong ? 3.4f : 2.55f;
     const float sy = strong ? 8.0f : 6.0f;
-    const float sc = strong ? 14.0f : 10.0f;
+    const float sc = strong ? 14.6f : 10.5f;
     const int hw = (w + 1) / 2, hh = (h + 1) / 2;
     const size_t HN = (size_t)hw * hh;
     std::vector<float> Y(HN), Cb(HN), Cr(HN), tCb(HN), tCr(HN);
@@ -1017,7 +1017,7 @@ static void DebugAgxScene(const ushort (*src)[4], int w, int h, int colors,
                  (unsigned long long)overAgx);
 }
 
-static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked, bool chroma, bool luma, int thirds,const profile::Correction &map,
+static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked, bool chroma, bool luma, double exposureEV,const profile::Correction &map,
                                std::shared_ptr<ImageData> &img, std::wstring &err) {
     const auto &S = raw.imgdata.sizes;
     ushort(*src)[4] = raw.imgdata.image;
@@ -1067,7 +1067,7 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
         int p50bin = -1;
         ComputeSceneHistogram(src, sw, sh, colors, sceneHist, sceneCount);
         const float gain = locked ? locked / 1024.f : SceneGainFromHistogram(sceneHist, sceneCount, &p50bin);
-        BuildAgxYLut(gain, agxYStorage,thirds);
+        BuildAgxYLut(gain, agxYStorage,exposureEV);
         agxY = agxYStorage.data();
         agxOetf = GetAgxOetf().data();
         img->sceneGain = gain;
@@ -1544,7 +1544,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
 
     // 首选：直接在 16-bit 线性数据上做显示映射，省掉一次全图拷贝，
     // 并用百分位白点 + 柔性高光肩部避免溢出。
-    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, opt.luma, opt.exposureThirds, correction, img, err)) {
+    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, opt.luma, opt.exposureEV, correction, img, err)) {
         double t4 = NowMs();
         ExtractExif(*raw, path, img->exif);
         img->exif.width = img->w;

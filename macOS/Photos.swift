@@ -14,10 +14,29 @@ struct Options: Codable, Equatable {
     var quality: Int32 = 11
     var prefetch = true, histogram = true, key = "q"
     var lock: Int32 = 0
-    var exposureThirds:Int32?
-    var ev:Int32 {min(3,max(-3,exposureThirds ?? 1))}
-    static func evText(_ step:Int32)->String{
-        step==0 ? "0 EV":String(format:"%+.2f EV",Double(step)/3)
+    static let defaultEV = 0.60
+    // Older versions stored manual overrides in thirds. Keep their exact
+    // value until the user chooses a new exposure or restores defaults.
+    private var exposureThirds:Int32?
+    private var exposureEV:Double?
+    var ev:Double {
+        get { min(1,max(-1,exposureEV ?? exposureThirds.map{Double($0)/3} ?? Self.defaultEV)) }
+        set {
+            exposureThirds=nil
+            exposureEV=min(1,max(-1,newValue))
+        }
+    }
+    mutating func stepExposure(_ direction:Int){
+        // The first step from a legacy third lands on the next tenth.
+        let tenths=(ev*10).rounded(direction>0 ? .down:.up)
+        ev=(tenths+Double(direction))/10
+    }
+    static func evText(_ value:Double)->String{
+        value==0 ? "0 EV":String(format:"%+.2f EV",value)
+    }
+    var evPresets:[Double] {
+        let stops:[Double]=[-1,-2.0/3,-1.0/3,0,1.0/3,Self.defaultEV,2.0/3,1]
+        return stops.contains(ev) ? stops : (stops+[ev]).sorted()
     }
     var disableLuma:Bool?
     var luma:Bool {
@@ -31,7 +50,7 @@ struct Options: Codable, Equatable {
     }
     var settings: RLSettings {
         RLSettings(metal: metal, demosaic: demosaic, sharpen: sharpen, embedded: embedded,
-                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma, exposureThirds: ev, luma: luma)
+                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma, exposureEV: ev, luma: luma)
     }
     static func read() -> Options {
         guard let data = UserDefaults.standard.data(forKey:"options"),

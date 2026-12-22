@@ -7,7 +7,7 @@ inline int ridgeSupport(int x,int a,int b) {
     return side<=0 ? 0 : (x<side?x:side);
 }
 inline int detailDelta(int y, int left, int right, int up, int down,
-                       int amount, int threshold, bool smoothNoise, int ridge=0) {
+                       int amount, int threshold, bool smoothNoise, int ridge=0, int diagonalOffset=0) {
     int dx=left-right,dy=up-down;
     int grad=(dx<0?-dx:dx)+(dy<0?-dy:dy);
     int floorN=5+threshold/2+(y<80?3:0);
@@ -18,20 +18,28 @@ inline int detailDelta(int y, int left, int right, int up, int down,
     int edge=diff<=0?0:(diff>=floorN?256:diff*256/floorN);
     int clean=0;
     if(smoothNoise && edge<256){
-        int range=5*floorN;
-        int gate=mag>=range?0:(range-mag)*256/range;
-        clean=(mag*(256-edge)*gate*3+524288)/1048576;
+        // Include the four diagonals at low weight only where both
+        // neighbourhoods agree. Sharpening still uses the original ridge.
+        int distanceToCorners=diagonalOffset<0?-diagonalOffset:diagonalOffset;
+        int residual=hp+(distanceToCorners<3*floorN ? diagonalOffset/3 : 0);
+        int noise=residual<0?-residual:residual;
+        int range=5*floorN+floorN/2;
+        int gate=noise>=range?0:(range-noise)*256/range;
+        // Suppress 13/16 of the gated residual, up from 12/16.
+        // At a coherent edge the gate closes before sharpening.
+        clean=(noise*(256-edge)*gate*13+2097152)/4194304;
+        if(residual<0)clean=-clean;
     }
     int boost=mag>3 ? ((mag-3)*amount*edge+51200)/102400 : 0;
     // Limit halos on hard transitions and retain low-contrast line pairs.
     int cap=mag<96?12:(mag>192?6:12-(mag-96)/16);
-    int d=(boost>cap?cap:boost)-clean;
-    return hp<0 ? -d:d;
+    int d=boost>cap?cap:boost;
+    return (hp<0 ? -d:d)-clean;
 }
 
 inline int textureDelta(int y,int l,int r,int u,int d,int ul,int ur,int dl,int dr,
                         int amount,int threshold,bool smoothNoise) {
     int h=ridgeSupport(2*y-u-d,2*l-ul-dl,2*r-ur-dr);
     int v=ridgeSupport(2*y-l-r,2*u-ul-ur,2*d-dl-dr);
-    return detailDelta(y,l,r,u,d,amount,threshold,smoothNoise,h>v?h:v);
+    return detailDelta(y,l,r,u,d,amount,threshold,smoothNoise,h>v?h:v,l+r+u+d-ul-ur-dl-dr);
 }

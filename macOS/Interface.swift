@@ -189,9 +189,9 @@ struct Workbench:View {
             option("小波降噪（CPU）",\.noise)
             Divider()
             Menu("预览曝光  "+Options.evText(s.opts.ev)){
-                ForEach(-3...3,id:\.self){i in
-                    Button((s.opts.ev==Int32(i) ? "✓  ":"")+Options.evText(Int32(i))+(i==1 ? "  默认":"")){
-                        s.change{$0.exposureThirds=Int32(i)}
+                ForEach(s.opts.evPresets,id:\.self){value in
+                    Button((s.opts.ev==value ? "✓  ":"")+Options.evText(value)+(value==Options.defaultEV ? "  默认":"")){
+                        s.change{$0.ev=value}
                     }
                 }
             }.disabled(!s.opts.demosaic || !s.raw)

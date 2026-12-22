@@ -33,8 +33,8 @@ struct Home:View {
                 VStack(spacing:0){
                     Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:86,height:86).shadow(color:Color.cyan.opacity(0.21),radius:24,y:4)
                     Text("RawLens for MacOS").font(.system(size:32,weight:.semibold,design:.rounded)).padding(.bottom,6)
-                    Text("将照片或文件夹拖到这里，开始选片").font(.system(size:15)).foregroundStyle(.secondary)
-                    Button(action:s.choose){Label("打开照片或文件夹",systemImage:"folder").padding(.horizontal,12).padding(.vertical,4)}
+                    Text("拖入照片或文件夹即可开始选片").font(.system(size:15)).foregroundStyle(.secondary)
+                    Button(action:s.choose){Label("选择照片或文件夹",systemImage:"folder").font(.system(size:14,weight:.medium)).padding(.horizontal,14).padding(.vertical,5)}
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(accent).padding(.vertical,21)
                     HStack{Text("磁盘与移动存储").font(.headline);Spacer()
                         Button{disks.revision+=1}label:{Image(systemName:"arrow.clockwise")}.help("刷新磁盘").buttonStyle(.plain)
