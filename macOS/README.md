@@ -1,8 +1,8 @@
-# RawLens for macOS 2.0.8
+# RawLens for macOS 2.0.9
 
-macOS 版开发 **Jingtian.W**
+**macOS 版作者　Jingtian.W**　·　[使用指南](../README.md)　·　[第三方组件](../THIRD_PARTY.md)
 
-基于 [RawLens](https://github.com/9v7dvs8mp4-a11y/RawLens) 2.0.5 主分支快照 808e80aebc550dc6f727a3f98fef6fedc9129f22。2026-12-22 新增 macOS 原生移植，保留 Windows 代码。应用代码采用 GPL-3.0-only，LibRaw 及其他组件的条款见仓库 LICENSE、THIRD_PARTY.md 和 third_party 下的说明。未随附 Adobe 的相机配置文件。本版为独立移植。
+目标平台为 macOS 13 或更新版本，架构为 arm64。程序沿用 GPL-3.0-only 许可，不包含 Adobe 的相机配置文件。
 
 ## 本地构建
 
@@ -21,6 +21,32 @@ bash macOS/Tests/run.sh
 - raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
 - 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。其他机身、压缩变体及 CR3、NEF、RAF 尚未做完整回归。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+
+## 2.0.9 显影与浏览
+
+- Metal 在 Bayer 内区对四个有效采样点按方向配对，按绿色与色差的变化抑制跨边缘插值。绿色插值允许相邻样本支持的小幅曲率。高光按多通道饱和程度分配去色强度。边界与 X-Trans 使用通用邻域插值。
+- CPU 与 Metal 在 3 × 3 邻域内检查两侧线条的连续性，减轻单像素细线被降噪抹平的情况，并限制强轮廓上的锐化。回归测试覆盖细线、平坦区域、孤立噪点与强边缘。显示仍为 8 位 sRGB，未对照 Adobe Camera Raw 做色差或分辨率标定。
+- 长边超过 4096 像素的图片放大至接近 100% 或更高时，手势停止后从已解码图像裁取可见区域及边缘余量。滚动和拖动期间沿用图层变换。主图切换、胶片条居中与页面切换支持系统「减少动态效果」。
+- 将 Metal 编译预热提前到应用启动阶段。首次调入时，新建的相邻图预取任务会等待当前图，降低资源争用。右栏总计包含解码期间的等待、初始化和元数据开销，不含 UI 合成。缓存命中显示该图原来的解码耗时。
+
+### Sony 无损 ARW 解包对照
+
+M1 Max，Sony α1 II，8704 × 6144，14 位无损压缩 v2。每张先给两种路径各预热一次，随后交替计时各 6 次，取中位数。计时区间仅为 LibRaw 的 unpack 调用。每次检查全部 53,477,376 个传感器采样值。
+
+| 样片 | 2.0.8 并行读取 | 2.0.9 优化读取 | 传感器数据 |
+| --- | ---: | ---: | --- |
+| A | 101.25 ms | 72.31 ms | 逐字节相同 |
+| B | 98.55 ms | 61.89 ms | 逐字节相同 |
+
+优化只针对符合条件的 512 × 512 分块、四通道、单表、预测器 1 的 14 位无损 JPEG 数据。遇到不支持的布局或检查失败，回退到原有读取路径。环境变量 RAWLENS_SONY_LEGACY=1 可关闭新读取器。其他机型、压缩、磁盘及缓存状态可能得到不同结果。复测请使用自己的兼容样片。
+
+```sh
+cd macOS
+bash compile.sh
+lib=../third_party/LibRaw-0.22.3
+clang++ -std=c++17 -O3 -I"$lib" Tests/Unpack.cpp "$lib/lib/libraw.a" -lz -o .build/unpack
+.build/unpack /path/to/A.ARW /path/to/B.ARW
+```
 
 ## 2.0.8 单击缩放、网格和预览显影
 

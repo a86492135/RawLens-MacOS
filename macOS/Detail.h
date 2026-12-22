@@ -1,13 +1,19 @@
 // RawLens for macOS, GPL-3.0-only. Shared between C++ and Metal.
-// Four-neighbour luma residual, in display levels. Only boost detail where
-// opposing samples show a real gradient, suppress weak isolated residuals.
+// A thin ridge has zero gradient across its centre. Require support from
+// both ends of a three-pixel segment before preserving it as texture.
+inline int ridgeSupport(int x,int a,int b) {
+    if(x<0){x=-x;a=-a;b=-b;}
+    int side=a<b?a:b;
+    return side<=0 ? 0 : (x<side?x:side);
+}
 inline int detailDelta(int y, int left, int right, int up, int down,
-                       int amount, int threshold, bool smoothNoise) {
+                       int amount, int threshold, bool smoothNoise, int ridge=0) {
     int dx=left-right,dy=up-down;
     int grad=(dx<0?-dx:dx)+(dy<0?-dy:dy);
     int floorN=5+threshold/2+(y<80?3:0);
     int hp=4*y-left-right-up-down;
     int mag=hp<0?-hp:hp;
+    if(ridge>grad)grad=ridge;
     int diff=grad-floorN;
     int edge=diff<=0?0:(diff>=floorN?256:diff*256/floorN);
     int clean=0;
@@ -17,6 +23,15 @@ inline int detailDelta(int y, int left, int right, int up, int down,
         clean=(mag*(256-edge)*gate*3+524288)/1048576;
     }
     int boost=mag>3 ? ((mag-3)*amount*edge+51200)/102400 : 0;
-    int d=(boost>12?12:boost)-clean;
+    // Limit halos on hard transitions and retain low-contrast line pairs.
+    int cap=mag<96?12:(mag>192?6:12-(mag-96)/16);
+    int d=(boost>cap?cap:boost)-clean;
     return hp<0 ? -d:d;
+}
+
+inline int textureDelta(int y,int l,int r,int u,int d,int ul,int ur,int dl,int dr,
+                        int amount,int threshold,bool smoothNoise) {
+    int h=ridgeSupport(2*y-u-d,2*l-ul-dl,2*r-ur-dr);
+    int v=ridgeSupport(2*y-l-r,2*u-ul-ur,2*d-dl-dr);
+    return detailDelta(y,l,r,u,d,amount,threshold,smoothNoise,h>v?h:v);
 }

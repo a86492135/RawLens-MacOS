@@ -195,14 +195,20 @@ final class Pipeline {
             pending[key]=nil
         }
         let id = version
+        // Never start a speculative unpack alongside a cold foreground
+        // request. Prioritise jobs already running without dependency cycles.
+        var foreground:BlockOperation?
         for (i,url) in urls.enumerated() {
             if let existing = cache.object(forKey:url as NSURL){if i==0{done(url,existing)};continue}
             if let job=pending[url] {
+                if i==0 {foreground=job.op}
                 job.op.queuePriority = i==0 ? .veryHigh : .low
                 continue
             }
             let request=RLRequest()
             let op=BlockOperation()
+            if i==0 {foreground=op}
+            else if let foreground {op.addDependency(foreground)}
             op.queuePriority = i==0 ? .veryHigh : .low
             op.addExecutionBlock { [weak self,weak op] in
                 guard op?.isCancelled == false else {return}

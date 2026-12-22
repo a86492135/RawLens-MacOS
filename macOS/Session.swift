@@ -124,6 +124,7 @@ final class Session:ObservableObject {
         }
         pipe.load(urls,options:opts) { [weak self] key,result in
             guard let self,key==self.url else{return}
+            self.pipe.preview.cancelAllOperations()
             self.current=result;self.quick=nil
         }
         if current==nil {
@@ -131,10 +132,14 @@ final class Session:ObservableObject {
             if let small=pipe.small.object(forKey:url as NSURL){
                 quick=small.cgImage(forProposedRect:nil,context:nil,hints:nil)
             }
-            pipe.preview.addOperation { [weak self] in
+            let work=BlockOperation()
+            work.addExecutionBlock { [weak self,weak work] in
+                guard work?.isCancelled==false else{return}
                 let preview=autoreleasepool {thumbnail(url,edge:1900)}
-                DispatchQueue.main.async {if let self,id==self.token,self.current==nil,let preview {self.quick=preview}}
+                guard work?.isCancelled==false,let preview else{return}
+                DispatchQueue.main.async {if let self,id==self.token,self.current==nil {self.quick=preview}}
             }
+            pipe.preview.addOperation(work)
         }
     }
     func move(_ offset:Int){if list.indices.contains(index+offset){select(index+offset)}}

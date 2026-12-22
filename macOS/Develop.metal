@@ -63,8 +63,12 @@ kernel void greenRAW(constant Frame& f [[buffer(0)]],device const ushort* sensor
             float dx=2*v-cfa(f,sensor,p-2*x,norm)-cfa(f,sensor,p+2*x,norm);
             float dy=2*v-cfa(f,sensor,p-2*y,norm)-cfa(f,sensor,p+2*y,norm);
             float ex=abs(l-r)+abs(dx)+.0005,ey=abs(u-d)+abs(dy)+.0005;
-            float gx=clamp(.5*(l+r)+.25*dx,min(l,r),max(l,r));
-            float gy=clamp(.5*(u+d)+.25*dy,min(u,d),max(u,d));
+            // Permit subpixel curvature only if the perpendicular green
+            // samples also support it. A flat patch never gains an overshoot.
+            float support=max(max(l,r),max(u,d))-min(min(l,r),min(u,d));
+            float pad=.16f*max(0.f,support-.0015f-1.5f*f.floorG);
+            float gx=clamp(.5*(l+r)+.25*dx,min(l,r)-pad,max(l,r)+pad);
+            float gy=clamp(.5*(u+d)+.25*dy,min(u,d)-pad,max(u,d)+pad);
             g=mix(gx,gy,ex*ex/(ex*ex+ey*ey));
             float ax=ex-.0005,ay=ey-.0005;
             float activity=min(ax,ay);
@@ -97,12 +101,41 @@ float3 rgb(float3 c){
     return c.z*mix(float3(1.0),saturate(abs(fract(c.x+float3(0,2./3.,1./3.))*6-3)-1),c.y);
 }
 
+// Return weighted chroma residual and mass for one pair of CFA sites.
+// Penalise crossing diagonal edges in either luminance or chroma.
+float2 chromaPair(ushort2 first,ushort2 second,float center,float range,bool diagonal){
+    float2 a=float2(first)*(1.f/65535.f),b=float2(second)*(1.f/65535.f);
+    float2 diff=float2(a.x-a.y,b.x-b.y);
+    float2 weight=1.f/(range+abs(float2(a.y,b.y)-center));
+    float2 pair=float2(dot(diff,weight),weight.x+weight.y);
+    if(diagonal){
+        float cost=abs(a.y-b.y)+.65f*abs(diff.x-diff.y);
+        pair*=.18f+.82f*range/(range+cost);
+    }
+    return pair;
+}
 kernel void developRAW(constant Frame& f [[buffer(0)]],device const ushort2* plane [[buffer(1)]],
         device ushort4* target [[buffer(2)]],device atomic_uint* hist [[buffer(3)]],uint2 pos [[thread_position_in_grid]]){
     int2 p=int2(pos);
     float2 vg=float2(plane[p.y*f.w+p.x])*(1.f/65535.f);
     float2 sum=0,weights=0;
     uint own=chan(f,p);
+    if(!f.xt && p.x>0 && p.y>0 && pos.x+1<f.w && pos.y+1<f.h){
+        // On Bayer interiors there are exactly four relevant samples.
+        uint j=pos.y*f.w+pos.x,w=f.w;
+        float range=max(.002441f,f.floorG*(1.f+52.43f*vg.y));
+        if(own&1){
+            float2 x=chromaPair(plane[j-1],plane[j+1],vg.y,range,false);
+            float2 y=chromaPair(plane[j-w],plane[j+w],vg.y,range,false);
+            bool redX=chan(f,p+int2(1,0))==0;
+            sum=redX?float2(x.x,y.x):float2(y.x,x.x);
+            weights=redX?float2(x.y,y.y):float2(y.y,x.y);
+        }else{
+            float2 diag=chromaPair(plane[j-w-1],plane[j+w+1],vg.y,range,true)
+                       +chromaPair(plane[j-w+1],plane[j+w-1],vg.y,range,true);
+            sum=float2(diag.x);weights=float2(diag.y);
+        }
+    }else{
     int radius=f.xt?3:1;
     for(int y=-radius;y<=radius;y++)for(int x=-radius;x<=radius;x++){
         int2 q=p+int2(x,y);
@@ -115,13 +148,19 @@ kernel void developRAW(constant Frame& f [[buffer(0)]],device const ushort2* pla
         float2 wt=color==0?float2(a,0):float2(0,a);
         sum+=wt*(t.x-t.y);weights+=wt;
     }
+    }
     float2 rb=vg.y+sum/max(weights,1e-6);
     float3 c=saturate(float3(own==0?vg.x:rb.x,vg.y,own==2?vg.x:rb.y));
     if(max(c.x,max(c.y,c.z))>f.clipValue){
         float3 cc=min(c,f.clipValue);
         float avg=dot(c,float3(1./3.));
         float3 d=c-avg,dc=cc-dot(cc,float3(1./3.));
-        c=avg+d*sqrt(dot(dc,dc)/max(1e-12,dot(d,d)));
+        // Neutralise clipped whites progressively, retaining colour in
+        // highlights where just one channel is near saturation.
+        float3 recovered=avg+d*sqrt(dot(dc,dc)/max(1e-12,dot(d,d)));
+        float low=min(c.x,min(c.y,c.z));
+        float protection=smoothstep(.34f*f.clipValue,.96f*f.clipValue,low);
+        c=mix(c,recovered,.45f+.55f*protection);
     }
     c=saturate(float3(dot(c,f.r0.xyz),dot(c,f.r1.xyz),dot(c,f.r2.xyz)));
 
@@ -216,7 +255,9 @@ kernel void finishRAW(constant Frame& f [[buffer(0)]],device const uchar4* plane
         if((amt || f.nh) && pos.x>0 && pos.y>0 && pos.x+1<w && pos.y+1<h){
             int a=luma(int3(plane[j-1].rgb)),b=luma(int3(plane[j+1].rgb));
             int u=luma(int3(plane[j-w].rgb)),v=luma(int3(plane[j+w].rgb));
-            int adjust=detailDelta(luma(c),a,b,u,v,amt,th,f.nh!=0);
+            int adjust=textureDelta(luma(c),a,b,u,v,
+                luma(int3(plane[j-w-1].rgb)),luma(int3(plane[j-w+1].rgb)),
+                luma(int3(plane[j+w-1].rgb)),luma(int3(plane[j+w+1].rgb)),amt,th,f.nh!=0);
             c=clamp(c+adjust,0,255);
         }
         target[j]=uchar4(uchar3(c.bgr),255);

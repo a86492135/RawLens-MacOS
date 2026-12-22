@@ -24,6 +24,17 @@ struct PhotoGeometry {
         let w=image.width*k,h=image.height*k
         return CGRect(x:origin(w,size.width,center.x),y:origin(h,size.height,center.y),width:w,height:h)
     }
+    // View space is bottom-up. CGImage crops are in top-down pixels.
+    func detailArea(_ r:CGRect,padding:CGFloat=96)->(layer:CGRect,crop:CGRect)? {
+        guard r.width>0,r.height>0 else{return nil}
+        let visible=CGRect(origin:.zero,size:size).intersection(r)
+        guard !visible.isEmpty else{return nil}
+        let k=image.width/r.width
+        let region=CGRect(x:(visible.minX-r.minX)*k,y:(visible.minY-r.minY)*k,
+                          width:visible.width*k,height:visible.height*k)
+            .insetBy(dx:-padding,dy:-padding).integral.intersection(CGRect(origin:.zero,size:image))
+        return (region,CGRect(x:region.minX,y:image.height-region.maxY,width:region.width,height:region.height))
+    }
     func anchor(from old:CGRect,at point:CGPoint,to zoom:CGFloat?)->CGPoint{
         guard zoom != nil,old.width>0,old.height>0 else{return CGPoint(x:0.5,y:0.5)}
         let p=CGPoint(x:min(old.maxX,max(point.x,old.minX)),y:min(old.maxY,max(point.y,old.minY)))
@@ -40,11 +51,15 @@ struct PhotoGeometry {
 
 final class Viewport:NSView {
     private let photoLayer=CALayer()
+    private let detailLayer=CALayer()
+    private var detailWork:DispatchWorkItem?
+    private var lastFile:URL?
+    private var lastSwap:CFTimeInterval=0
     private(set) var picture:CGImage?
     private var preview=false
     private var previewRatio:CGFloat?
     private var pendingInspection:CGPoint?
-    func cancelInspection(){pendingInspection=nil;previewRatio=nil;photoLayer.removeAllAnimations()}
+    func cancelInspection(){pendingInspection=nil;previewRatio=nil;detailWork?.cancel();photoLayer.removeAllAnimations()}
     private(set) var zoom:CGFloat?
     private var center=CGPoint(x:0.5,y:0.5)
     weak var readout:NSTextField? { didSet { updateLabel() } }
@@ -62,19 +77,37 @@ final class Viewport:NSView {
         photoLayer.minificationFilter = .trilinear
         photoLayer.magnificationFilter = .linear
         layer?.addSublayer(photoLayer)
+        detailLayer.minificationFilter = .linear
+        detailLayer.magnificationFilter = .linear
+        photoLayer.addSublayer(detailLayer)
         setAccessibilityRole(.image)
         setAccessibilityLabel("照片预览")
     }
     required init?(coder:NSCoder){fatalError()}
-    func show(_ image:CGImage?,preview:Bool=false){
-        guard picture !== image || self.preview != preview else{return}
-        photoLayer.removeAllAnimations()
+    func show(_ image:CGImage?,preview:Bool=false,file:URL?=nil){
+        guard picture !== image || self.preview != preview || file != lastFile else{return}
+        let now=CACurrentMediaTime()
+        let changed=lastFile != file
+        let dissolve=changed && image != nil && picture != nil && zoom == nil &&
+            now-lastSwap>0.11 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if changed {lastSwap=now}
+        lastFile=file
+        photoLayer.removeAnimation(forKey:"inspection")
+        if changed || image == nil {photoLayer.removeAnimation(forKey:"photo")}
+        detailWork?.cancel();detailWork=nil
         picture=image;self.preview=preview
         // A gesture on a thumbnail must keep its field of view when the
         // full-resolution image arrives, even if the two pixel sizes differ.
         if let ratio=previewRatio,let g=geometry {zoom=g.limit(g.fit*ratio)}
         if !preview || image==nil {previewRatio=nil}
         CATransaction.begin();CATransaction.setDisableActions(true)
+        detailLayer.contents=nil
+        if dissolve {
+            let fade=CATransition()
+            fade.type = .fade;fade.duration=0.145
+            fade.timingFunction=CAMediaTimingFunction(controlPoints:0.19,0.72,0.25,1)
+            photoLayer.add(fade,forKey:"photo")
+        }
         photoLayer.contents=image
         if let image {photoLayer.bounds=CGRect(x:0,y:0,width:image.width,height:image.height)}
         position()
@@ -103,7 +136,7 @@ final class Viewport:NSView {
         let r=g.rect(zoom,center)
         let k=r.width/g.image.width
         CATransaction.begin();CATransaction.setDisableActions(true)
-        let previous=photoLayer.presentation() ?? photoLayer
+        let previous=animated ? (photoLayer.presentation() ?? photoLayer) : photoLayer
         let fromPosition=previous.position,fromTransform=previous.transform
         layer?.masksToBounds=true
         photoLayer.position=r.origin
@@ -122,6 +155,23 @@ final class Viewport:NSView {
             group.timingFunction=CAMediaTimingFunction(controlPoints:0.20,0.72,0.24,1)
             photoLayer.add(group,forKey:"inspection")
         }
+        // Keep the full image in motion. Once stationary, present only the
+        // visible original pixels in a small, non-mipmapped layer. No decode.
+        detailWork?.cancel();detailWork=nil
+        if !preview,zoom != nil,k*g.backing>=0.95,
+           max(g.image.width,g.image.height)>4096,let area=g.detailArea(r) {
+            if detailLayer.contents==nil || !detailLayer.frame.contains(area.layer.insetBy(dx:48,dy:48)) {
+                let work=DispatchWorkItem { [weak self] in
+                    guard let self,let crop=self.picture?.cropping(to:area.crop) else{return}
+                    CATransaction.begin();CATransaction.setDisableActions(true)
+                    self.detailLayer.frame=area.layer
+                    self.detailLayer.contents=crop
+                    CATransaction.commit()
+                }
+                detailWork=work
+                DispatchQueue.main.asyncAfter(deadline:.now()+(animated ? 0.24:0.055),execute:work)
+            }
+        }else{detailLayer.contents=nil}
         CATransaction.commit()
         updateLabel()
     }
@@ -232,6 +282,7 @@ struct Viewer:NSViewRepresentable {
     let viewport:Viewport
     let image:CGImage?
     let preview:Bool
+    let file:URL?
     func makeNSView(context:Context)->Viewport { viewport }
-    func updateNSView(_ v:Viewport,context:Context){v.show(image,preview:preview)}
+    func updateNSView(_ v:Viewport,context:Context){v.show(image,preview:preview,file:file)}
 }

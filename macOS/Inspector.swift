@@ -1,9 +1,23 @@
 import SwiftUI
 
+// Keep the light on the chrome. The photo canvas stays neutral.
+struct GlassLight:View {
+    var body:some View {
+        ZStack {
+            Color(red:0.058,green:0.075,blue:0.112)
+            RadialGradient(colors:[Color(red:0.14,green:0.56,blue:0.82).opacity(0.40),.clear],
+                           center:.topLeading,startRadius:0,endRadius:415)
+            RadialGradient(colors:[Color.indigo.opacity(0.34),.clear],
+                           center:UnitPoint(x:1,y:0.78),startRadius:0,endRadius:365)
+        }.allowsHitTesting(false)
+    }
+}
 extension View {
     func panel(_ r:CGFloat=15)->some View{
-        self.background(LinearGradient(colors:[.white.opacity(0.098),.white.opacity(0.038)],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:r,style:.continuous))
-            .overlay(RoundedRectangle(cornerRadius:r,style:.continuous).stroke(.white.opacity(0.14),lineWidth:0.8))
+        let shape=RoundedRectangle(cornerRadius:r,style:.continuous)
+        let fill=LinearGradient(colors:[.white.opacity(0.112),.white.opacity(0.045),.blue.opacity(0.035)],startPoint:.topLeading,endPoint:.bottomTrailing)
+        let rim=LinearGradient(colors:[.white.opacity(0.32),.white.opacity(0.085),.white.opacity(0.17)],startPoint:.topLeading,endPoint:.bottomTrailing)
+        return self.background(fill,in:shape).overlay(shape.strokeBorder(rim,lineWidth:0.85).allowsHitTesting(false))
     }
 }
 struct Histogram:View,Equatable {
@@ -31,12 +45,12 @@ struct Histogram:View,Equatable {
                         ctx.fill(line,with:.color(color.opacity(0.46)))
                     }
                 }
-            }.frame(height:98).clipped()
+            }.frame(height:110).clipped()
             HStack(spacing:4){
                 ForEach([Color.red,.green,.blue],id:\.self){c in Circle().fill(c).frame(width:5,height:5)}
                 Text("RGB + 亮度");Spacer();Text(raw ? "全尺寸":"采样")
             }.font(.system(size:11)).foregroundStyle(.secondary)
-        }.padding(10).panel()
+        }.padding(14).panel(18)
     }
 }
 struct Inspector:View {
@@ -46,27 +60,27 @@ struct Inspector:View {
             .foregroundStyle(color).background(color.opacity(0.12),in:Capsule()).help(text)
     }
     func value(_ key:String,_ symbol:String,_ data:[String:String])->some View {
-        HStack(spacing:9){
+        HStack(spacing:12){
             Image(systemName:symbol).frame(width:19).font(.system(size:16)).foregroundStyle(Color(red:0.75,green:0.84,blue:1))
-            VStack(alignment:.leading,spacing:3){
+            VStack(alignment:.leading,spacing:5){
                 Text(key).font(.system(size:11)).foregroundStyle(.secondary)
-                Text(data[key] ?? "—").font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.74)
+                Text(data[key] ?? "—").font(.system(size:15,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.74)
             }
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,11).frame(height:49)
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,14).frame(height:62)
     }
     func section(_ text:String)->some View{
-        Text(text).font(.system(size:12,weight:.medium)).foregroundStyle(.secondary).padding(.top,4)
+        Text(text).font(.system(size:13,weight:.semibold)).foregroundStyle(.white.opacity(0.83)).padding(.top,9).padding(.leading,3)
     }
     func row(_ label:String,_ text:String)->some View{
         HStack(alignment:.firstTextBaseline,spacing:8){
             Text(label).foregroundStyle(.secondary).fixedSize()
             Spacer(minLength:0)
             Text(text).multilineTextAlignment(.trailing).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-        }.font(.system(size:12)).padding(.vertical,8)
+        }.font(.system(size:13)).padding(.vertical,12)
     }
     @ViewBuilder func info(_ f:Photo,_ image:CGImage)->some View {
         let data=Dictionary(f.rows.filter{$0.count==2}.map{($0[0],$0[1])},uniquingKeysWith:{a,_ in a})
-        let skip=["格式","大小","压缩","位深","焦距","光圈","快门","ISO","解包","显影","转换"]
+        let skip=["格式","大小","压缩","位深","焦距","光圈","快门","ISO","打开","解包","显影","转换","准备与其他"]
         let extra=f.rows.filter{$0.count==2 && !skip.contains($0[0])}
         let gpu=f.engine.hasPrefix("Metal")
         HStack(spacing:4){
@@ -82,14 +96,24 @@ struct Inspector:View {
             HStack(spacing:0){value("焦距","scope",data);Divider().frame(height:32);value("光圈","camera.aperture",data)}
             Divider().padding(.horizontal,11)
             HStack(spacing:0){value("快门","stopwatch",data);Divider().frame(height:32);value("ISO","cellularbars",data)}
-        }.padding(.vertical,2).panel()
+        }.padding(.vertical,3).panel(18)
         section("拍摄参数")
+        VStack(spacing:0){
+            ForEach(Array(extra.enumerated()),id:\.offset){_,pair in row(pair[0],pair[1]);Divider()}
+            row("输出尺寸",String(format:"%d × %d  (%.1f MP)",image.width,image.height,Double(image.width*image.height)/1e6))
+            if s.raw{
+                ForEach(["压缩","位深"],id:\.self){k in
+                    if let v=data[k]{Divider();row(k,v)}
+                }
+            }
+        }.padding(.horizontal,16).panel(18)
+        section("显影与预览")
         VStack(spacing:0){
             HStack{
                 Text(f.engine).font(.system(size:12,weight:.medium)).foregroundStyle(.mint)
                 Spacer()
-                Text(String(format:"%.0f ms",f.ms)).font(.system(size:12)).monospacedDigit()
-            }.padding(.vertical,10)
+                Text(String(format:"总计 %.0f ms",f.ms)).font(.system(size:12)).monospacedDigit()
+            }.padding(.vertical,14)
             if f.gain>0{
                 Divider()
                 Button{ s.lockGain() }label:{
@@ -98,11 +122,11 @@ struct Inspector:View {
                         Spacer()
                         Text(String(format:"%.3f×",f.gain)).monospacedDigit()
                         Text(s.opts.lock==0 ? "自动":"锁定").foregroundStyle(.secondary)
-                    }.font(.system(size:12)).padding(.vertical,8).contentShape(Rectangle())
+                    }.font(.system(size:13)).padding(.vertical,12).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("锁定或释放增益  L")
             }
-            Divider()
             if f.gain>0{
+                Divider()
                 HStack(spacing:10){
                     Text("预览曝光").foregroundStyle(.secondary)
                     Spacer()
@@ -112,26 +136,27 @@ struct Inspector:View {
                         .monospacedDigit().frame(width:64).help("重置为 0 EV")
                     Button{ s.change{$0.exposureThirds=$0.ev+1} }label:{Image(systemName:"plus.circle").frame(width:20,height:22)}
                         .disabled(s.opts.ev>=3).help("增加 1/3 EV")
-                }.font(.system(size:12)).buttonStyle(.plain).padding(.vertical,5)
-                Divider()
+                }.font(.system(size:13)).buttonStyle(.plain).padding(.vertical,10)
             }
-            row("输出尺寸",String(format:"%d × %d  (%.1f MP)",image.width,image.height,Double(image.width*image.height)/1e6))
-            ForEach(Array(extra.enumerated()),id:\.offset){_,pair in Divider();row(pair[0],pair[1])}
-            if s.raw{
-                ForEach(["压缩","位深","解包","显影","转换"],id:\.self){k in
-                    if let v=data[k]{Divider();row(k,v)}
+        }.padding(.horizontal,16).panel(18)
+        if s.raw{
+            section("解码耗时")
+            VStack(spacing:0){
+                ForEach(["打开","解包","显影","转换","准备与其他"],id:\.self){k in
+                    if let v=data[k]{row(k,v);Divider()}
                 }
-            }
-        }.padding(.horizontal,12).panel()
+                row("总计",String(format:"%.0f ms",f.ms))
+            }.monospacedDigit().padding(.horizontal,16).panel(18)
+        }
     }
     var body:some View{
         VStack(spacing:0){
             ScrollView {
-                VStack(alignment:.leading,spacing:9){
+                VStack(alignment:.leading,spacing:12){
                     Text(s.url?.lastPathComponent ?? "照片信息").font(.system(size:15,weight:.semibold)).lineLimit(2).textSelection(.enabled)
                     if let f=s.current,let image=f.image{info(f,image)}
                     else if s.url != nil && s.current==nil {Text("正在读取拍摄信息…").foregroundStyle(.secondary)}
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(18)
             }
             Divider()
             VStack(spacing:10){
@@ -161,9 +186,9 @@ struct Inspector:View {
                         Text("删除图片  ⌫").frame(maxWidth:.infinity).frame(height:34).panel(17)
                     }.foregroundStyle(.red)
                 }.font(.system(size:12,weight:.semibold))
-            }.buttonStyle(.plain).padding(13).background(.black.opacity(0.23)).disabled(s.url==nil)
-        }.frame(width:312)
-        .background(LinearGradient(colors:[Color(red:0.114,green:0.154,blue:0.224),Color(red:0.069,green:0.085,blue:0.116)],startPoint:.top,endPoint:.bottom))
+            }.buttonStyle(.plain).padding(16).background(.thinMaterial).disabled(s.url==nil)
+        }.frame(width:342)
+        .background(.ultraThinMaterial).background(GlassLight())
         .overlay(alignment:.leading){Divider()}
     }
 }

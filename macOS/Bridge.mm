@@ -33,9 +33,13 @@
         [rows addObject:@[@"去马赛克",names[@(d.quality)]?:@"LibRaw"]];
     }
     [rows addObject:@[@"配置文件",d.externalDcp?@"Adobe Standard":d.dualProfile?@"DNG 双光源":@"相机矩阵"]];
+    [rows addObject:@[@"打开",[NSString stringWithFormat:@"%.0f ms",d.openMs]]];
     [rows addObject:@[@"解包",[NSString stringWithFormat:@"%.0f ms",d.unpackMs]]];
     [rows addObject:@[@"显影",[NSString stringWithFormat:@"%.0f ms",d.processMs]]];
     [rows addObject:@[@"转换",[NSString stringWithFormat:@"%.0f ms",d.convertMs]]];
+    // Include setup, queue waits, EXIF and other work outside timed passes.
+    double overhead=d.totalMs-d.openMs-d.unpackMs-d.processMs-d.convertMs;
+    if(overhead>=0.5)[rows addObject:@[@"准备与其他",[NSString stringWithFormat:@"%.0f ms",overhead]]];
     self.rows=rows;
     NSMutableData *bins=[NSMutableData data];
     for(auto c:{d.histR,d.histG,d.histB,d.histL})[bins appendBytes:c length:1024];

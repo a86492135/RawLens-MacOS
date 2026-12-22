@@ -5,6 +5,12 @@ let accent = Color(red:0.12,green:0.47,blue:0.97)
 let base = Color(red:0.064,green:0.075,blue:0.098)
 private let raised = Color(white:0.14)
 
+private func ease(_ duration:Double)->Animation? {
+    NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil :
+        .timingCurve(0.19,0.78,0.22,1,duration:duration)
+}
+private let pageTransition=AnyTransition.opacity.combined(with:.scale(scale:0.987))
+
 final class Cell:ObservableObject {
     @Published var photo:NSImage?
     var work:BlockOperation?
@@ -22,13 +28,14 @@ struct Thumb:View {
             if !tile || img.size.width>=320 || img.size.height>=320 {return}
         }
         let edge=tile ? 464:290
+        cell.work?.cancel()
         let task=BlockOperation()
         cell.work=task
         task.addExecutionBlock { [weak task] in
             guard task?.isCancelled==false else{return}
             let cg=autoreleasepool{thumbnail(url,edge:edge)}
             DispatchQueue.main.async {
-                guard task?.isCancelled==false,let cg else{return}
+                guard let task,!task.isCancelled,cell.work===task,let cg else{return}
                 let img=NSImage(cgImage:cg,size:.zero)
                 pipe.small.setObject(img,forKey:url as NSURL,cost:cg.bytesPerRow*cg.height)
                 cell.photo=img
@@ -49,17 +56,29 @@ struct Thumb:View {
                     if mark.keep{Image(systemName:"checkmark.circle.fill").foregroundStyle(.black,accent).padding(4)}
                 }
                 .overlay(alignment:.bottomLeading){
-                    if mark.stars>0{Text(String(repeating:"★",count:mark.stars)).font(.caption2).foregroundStyle(.yellow).padding(2).background(.black.opacity(0.7))}
+                    if !tile && mark.stars>0{
+                        Text(String(repeating:"★",count:mark.stars)).font(.system(size:11,weight:.semibold))
+                            .foregroundStyle(.yellow).padding(.horizontal,5).padding(.vertical,2)
+                            .background(.black.opacity(0.77),in:Capsule()).padding(4)
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius:10))
         }.padding(3)
             .background(selected ? accent:.clear,in:RoundedRectangle(cornerRadius:13))
             .overlay(RoundedRectangle(cornerRadius:13).stroke(selected ? Color.white:.clear,lineWidth:2))
+            .scaleEffect(selected || tile ? 1:0.94)
+            .shadow(color:selected ? accent.opacity(0.54):.clear,radius:5)
+            .animation(ease(0.21),value:selected)
             .onAppear{load()}.onDisappear{cell.work?.cancel();cell.work=nil;cell.photo=nil}
     }
 }
 
+private final class StripMotion:ObservableObject {
+    var last=0.0
+    var index=0
+}
 struct Strip:View {
+    @StateObject private var motion=StripMotion()
     @ObservedObject var s:Session
     var body:some View {
         HStack(spacing:10){
@@ -79,15 +98,39 @@ struct Strip:View {
                     }
                 }.padding(.horizontal,4)
             }.frame(height:78)
-            .onChange(of:s.url){_ in proxy.scrollTo(s.index,anchor:.center)}
-            .onAppear { if s.index>0 { DispatchQueue.main.async{proxy.scrollTo(s.index,anchor:.center)} } }
+            .onChange(of:s.url){url in
+                guard url != nil else{return}
+                let now=ProcessInfo.processInfo.systemUptime
+                let nearby=abs(s.index-motion.index)<10 && now-motion.last>0.10
+                motion.last=now;motion.index=s.index
+                withAnimation(nearby ? ease(0.255):nil){proxy.scrollTo(s.index,anchor:.center)}
             }
-        }.padding(.trailing,7).frame(height:88)
-        .background(LinearGradient(colors:[Color(red:0.12,green:0.17,blue:0.21),Color(red:0.09,green:0.18,blue:0.34)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:19))
-        .panel(19).padding(.horizontal,18).padding(.vertical,7)
+            .onAppear {
+                motion.index=s.index
+                if s.index>0 { DispatchQueue.main.async{proxy.scrollTo(s.index,anchor:.center)} }
+            }
+            }
+        }.padding(.trailing,10).frame(height:92)
+        .background(.ultraThinMaterial)
+        .background(GlassLight()).clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
+        .panel(21).padding(.horizontal,16).padding(.vertical,8)
     }
 }
 
+private struct GridRating:View {
+    let stars:Int
+    var body:some View {
+        HStack(spacing:3) {
+            if stars>0 {
+                ForEach(1...5,id:\.self){ i in
+                    Image(systemName:"star.fill")
+                        .foregroundStyle(i<=stars ? Color.yellow:Color.white.opacity(0.16))
+                }
+            }
+        }.font(.system(size:11,weight:.medium)).frame(height:14)
+            .accessibilityElement(children:.ignore).accessibilityLabel(stars>0 ? "\(stars) 星":"未评分")
+    }
+}
 struct FolderGrid:View {
     @ObservedObject var s:Session
     var body:some View{
@@ -103,6 +146,7 @@ struct FolderGrid:View {
                                 Text(u.lastPathComponent).font(.system(size:11,weight:.medium))
                                     .foregroundStyle(u==s.url ? .white:Color.secondary)
                                     .lineLimit(1).truncationMode(.middle)
+                                GridRating(stars:s.marks[u].stars)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).id(u).help(u.lastPathComponent)
                     }
@@ -242,7 +286,7 @@ struct Workbench:View {
     }
     var stage:some View {
         ZStack{
-            Viewer(viewport:s.view,image:s.current?.image ?? s.quick,preview:s.current==nil)
+            Viewer(viewport:s.view,image:s.current?.image ?? s.quick,preview:s.current==nil,file:s.url)
                 .frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
             HStack{
                 if s.index>0 {arrow(-1)}
@@ -266,24 +310,28 @@ struct Workbench:View {
     }
     var body:some View{
         ZStack{
-            if s.folder==nil {Home(s:s)}
+            if s.folder==nil {Home(s:s).transition(pageTransition)}
             else {
                 VStack(spacing:0){
                     top
-                    if s.grid {FolderGrid(s:s)}
+                    if s.grid {FolderGrid(s:s).transition(pageTransition)}
                     else {HStack(spacing:0){
                         VStack(spacing:0){
                             stage
                             if !s.info {actions}
                             Strip(s:s).id(s.folderVersion)
                         }
-                        if s.info{Inspector(s:s)}
-                    }}
+                        if s.info{Inspector(s:s).transition(.move(edge:.trailing).combined(with:.opacity))}
+                    }.transition(pageTransition)}
                 }.background(Color(white:0.043))
+                    .animation(ease(0.23),value:s.grid)
+                    .animation(ease(0.20),value:s.info)
+                    .transition(pageTransition)
             }
             if !s.note.isEmpty{Text(s.note).padding(12).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
             if s.busy {Color.black.opacity(0.4);ProgressView("正在处理…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}
         }
+        .animation(ease(0.25),value:s.folder==nil)
         .overlay(RoundedRectangle(cornerRadius:10).stroke(s.dropping ? accent:.clear,lineWidth:3))
         .onDrop(of:[UTType.fileURL],isTargeted:$s.dropping){providers in
             guard let first=providers.first else{return false}

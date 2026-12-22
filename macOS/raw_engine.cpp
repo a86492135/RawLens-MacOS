@@ -1157,7 +1157,8 @@ void SharpenBgra(std::vector<uint8_t> &bgra, int w, int h, int amountPct,int thr
             const uint8_t *yd = yc + w;
             uint8_t *p = bgra.data() + ((size_t)row * w + 1) * 4;
             for (int x = 1; x < w - 1; ++x, p += 4) {
-                int d=detailDelta(yc[x],yc[x-1],yc[x+1],yu[x],yd[x],amt,threshold,smoothNoise);
+                int d=textureDelta(yc[x],yc[x-1],yc[x+1],yu[x],yd[x],
+                                   yu[x-1],yu[x+1],yd[x-1],yd[x+1],amt,threshold,smoothNoise);
                 if (!d) continue;
                 p[0] = (uint8_t)ClampI((int)p[0] + d, 0, 255);
                 p[1] = (uint8_t)ClampI((int)p[1] + d, 0, 255);
@@ -1477,6 +1478,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
         io.raw_color = 0;
     }
     const bool dual = opt.colorMode == 1 && profile::dual(*raw);
+    const double unpackStart = NowMs();
     r = raw->unpack();
     double t2 = NowMs();
     if (r != LIBRAW_SUCCESS) {
@@ -1499,7 +1501,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
     img->dualProfile = dual;
     img->externalDcp=external;
     img->openMs = t1 - t0;
-    img->unpackMs = t2 - t1;
+    img->unpackMs = t2 - unpackStart;
     const int sharpenAmount = opt.sharpen ? opt.sharpenAmount : 0;
 
     if (!opt.demosaic) {

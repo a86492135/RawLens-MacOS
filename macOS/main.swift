@@ -8,6 +8,12 @@ class Delegate:NSObject,NSApplicationDelegate {
     var monitor:Any?
     var incoming:URL?
     var observer:AnyCancellable?
+    func applicationWillFinishLaunching(_ notification:Notification){
+        // Compile on a worker while AppKit constructs the window and menus.
+        if s.opts.metal {
+            DispatchQueue.global(qos:.userInitiated).async { _ = RLMetalStatus() }
+        }
+    }
     func applicationDidFinishLaunching(_ notification:Notification){
         let w=NSWindow(contentRect:NSRect(x:0,y:0,width:1220,height:780),styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window=w
@@ -36,9 +42,6 @@ class Delegate:NSObject,NSApplicationDelegate {
             return self.s.handle(e) ? nil:e
         }
         show()
-        if s.opts.metal {
-            DispatchQueue.global(qos:.utility).async { _ = RLMetalStatus() }
-        }
         if let failure=s.marks.failure{s.alert("标记读取失败",failure)}
         if let incoming{s.open(incoming)}
         else if CommandLine.arguments.count>1,CommandLine.arguments[1].hasPrefix("/") {

@@ -31,8 +31,8 @@ struct Home:View {
         GeometryReader{ geo in
             ScrollView {
                 VStack(spacing:0){
-                    Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:78,height:78)
-                    Text("AgX").font(.system(size:32,weight:.semibold,design:.rounded)).padding(.bottom,6)
+                    Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:86,height:86).shadow(color:Color.cyan.opacity(0.21),radius:24,y:4)
+                    Text("RawLens for MacOS").font(.system(size:32,weight:.semibold,design:.rounded)).padding(.bottom,6)
                     Text("将照片或文件夹拖到这里，开始选片").font(.system(size:15)).foregroundStyle(.secondary)
                     Button(action:s.choose){Label("打开照片或文件夹",systemImage:"folder").padding(.horizontal,12).padding(.vertical,4)}
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(accent).padding(.vertical,21)
@@ -75,7 +75,8 @@ struct Home:View {
                     Text("CR3   ·   ARW   ·   NEF   ·   RAF   ·   DNG   ·   JPEG").font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary).padding(.top,24)
                 }.frame(width:620).padding(.vertical,30).frame(maxWidth:.infinity,minHeight:geo.size.height)
             }
-        }.background(LinearGradient(colors:[Color(red:0.11,green:0.15,blue:0.22),base],startPoint:.topLeading,endPoint:.bottomTrailing))
+        }.background(RadialGradient(colors:[Color.blue.opacity(0.18),.clear],center:UnitPoint(x:0.5,y:0.24),startRadius:1,endRadius:330))
+        .background(GlassLight())
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didMountNotification)){_ in disks.revision+=1}
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didUnmountNotification)){_ in disks.revision+=1}
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didRenameVolumeNotification)){_ in disks.revision+=1}
