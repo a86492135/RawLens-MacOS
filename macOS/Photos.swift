@@ -14,6 +14,16 @@ struct Options: Codable, Equatable {
     var quality: Int32 = 11
     var prefetch = true, histogram = true, key = "q"
     var lock: Int32 = 0
+    var exposureThirds:Int32?
+    var ev:Int32 {min(3,max(-3,exposureThirds ?? 1))}
+    static func evText(_ step:Int32)->String{
+        step==0 ? "0 EV":String(format:"%+.2f EV",Double(step)/3)
+    }
+    var disableLuma:Bool?
+    var luma:Bool {
+        get {disableLuma != true}
+        set {disableLuma = !newValue}
+    }
     var disableChroma:Bool?
     var chroma:Bool {
         get {disableChroma != true}
@@ -21,7 +31,7 @@ struct Options: Codable, Equatable {
     }
     var settings: RLSettings {
         RLSettings(metal: metal, demosaic: demosaic, sharpen: sharpen, embedded: embedded,
-                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma)
+                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma, exposureThirds: ev, luma: luma)
     }
     static func read() -> Options {
         guard let data = UserDefaults.standard.data(forKey:"options"),
@@ -78,7 +88,7 @@ func resized(_ cg:CGImage,edge:Int)->CGImage? {
 }
 func thumbnail(_ url:URL,edge:Int) -> CGImage? {
     if let cg=embeddedThumbnail(url,edge:edge){ return cg }
-    guard url.isRAW,edge<=320,let reduced=RLReduced(url.path) else{return nil}
+    guard url.isRAW,edge<=464,let reduced=RLReduced(url.path) else{return nil}
     return resized(reduced,edge:edge)
 }
 func embeddedThumbnail(_ url:URL, edge:Int) -> CGImage? {

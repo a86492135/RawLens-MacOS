@@ -14,14 +14,19 @@ struct Thumb:View {
     let pipe:Pipeline
     let selected:Bool
     let mark:Mark
+    var tile=false
     @StateObject private var cell=Cell()
     func load(){
-        if let img=pipe.small.object(forKey:url as NSURL){cell.photo=img;return}
+        if let img=pipe.small.object(forKey:url as NSURL){
+            cell.photo=img
+            if !tile || img.size.width>=320 || img.size.height>=320 {return}
+        }
+        let edge=tile ? 464:290
         let task=BlockOperation()
         cell.work=task
         task.addExecutionBlock { [weak task] in
             guard task?.isCancelled==false else{return}
-            let cg=autoreleasepool{thumbnail(url,edge:290)}
+            let cg=autoreleasepool{thumbnail(url,edge:edge)}
             DispatchQueue.main.async {
                 guard task?.isCancelled==false,let cg else{return}
                 let img=NSImage(cgImage:cg,size:.zero)
@@ -34,9 +39,12 @@ struct Thumb:View {
     var body:some View {
         Group{
             ZStack{
-                if let photo=cell.photo {Image(nsImage:photo).resizable().scaledToFill()}
+                if let photo=cell.photo {
+                    Image(nsImage:photo).resizable().aspectRatio(contentMode:tile ? .fit:.fill)
+                }
                 else {Image(systemName:"photo").foregroundStyle(.secondary)}
-            }.frame(width:100,height:65).clipped().background(Color.black.opacity(0.36))
+            }.frame(maxWidth:tile ? .infinity:100,maxHeight:tile ? .infinity:65)
+                .frame(width:tile ? nil:100,height:tile ? nil:65).clipped().background(Color.black.opacity(0.36))
                 .overlay(alignment:.topLeading){
                     if mark.keep{Image(systemName:"checkmark.circle.fill").foregroundStyle(.black,accent).padding(4)}
                 }
@@ -80,6 +88,34 @@ struct Strip:View {
     }
 }
 
+struct FolderGrid:View {
+    @ObservedObject var s:Session
+    var body:some View{
+        ScrollViewReader { reader in
+            ScrollView{
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:CGFloat(s.tileSize)),spacing:12)],spacing:17){
+                    ForEach(s.catalog,id:\.self){u in
+                        Button{ s.openTile(u) }label:{
+                            VStack(spacing:6){
+                                Color(white:0.078).aspectRatio(1.5,contentMode:.fit)
+                                    .overlay{Thumb(url:u,pipe:s.pipe,selected:u==s.url,mark:s.marks[u],tile:true)}
+                                    .cornerRadius(12)
+                                Text(u.lastPathComponent).font(.system(size:11,weight:.medium))
+                                    .foregroundStyle(u==s.url ? .white:Color.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).id(u).help(u.lastPathComponent)
+                    }
+                }.padding(18)
+            }.onAppear{
+                if let url=s.url {DispatchQueue.main.async{reader.scrollTo(url,anchor:.center)}}
+            }.onChange(of:s.tileSize){_ in
+                if let url=s.url {reader.scrollTo(url,anchor:.center)}
+            }
+        }.background(base)
+    }
+}
+
 struct Workbench:View {
     @ObservedObject var s:Session
 
@@ -104,9 +140,17 @@ struct Workbench:View {
             }
             option("X-Trans 加速（实验）   X",\.xtrans)
             option("捕获锐化   S",\.sharpen)
+            option("抑制亮度噪点",\.luma)
             option("自动彩噪抑制",\.chroma)
             option("小波降噪（CPU）",\.noise)
             Divider()
+            Menu("预览曝光  "+Options.evText(s.opts.ev)){
+                ForEach(-3...3,id:\.self){i in
+                    Button((s.opts.ev==Int32(i) ? "✓  ":"")+Options.evText(Int32(i))+(i==1 ? "  默认":"")){
+                        s.change{$0.exposureThirds=Int32(i)}
+                    }
+                }
+            }.disabled(!s.opts.demosaic || !s.raw)
             option("优先嵌入矩阵   C",\.embedded)
             option("优先 Adobe Standard DCP   P",\.dcp).disabled(!s.opts.demosaic)
             Button(s.opts.lock==0 ? "锁定 AgX 增益   L":"释放增益   L"){s.lockGain()}.disabled(!s.opts.demosaic)
@@ -127,6 +171,11 @@ struct Workbench:View {
         HStack(spacing:9){
             icon("返回首页","house",s.closeFolder)
             icon("打开照片或文件夹  ⌘O","folder",s.choose)
+            if s.grid {
+                Text(s.folder?.lastPathComponent ?? "").font(.headline).lineLimit(1).truncationMode(.middle)
+                Text("\(s.catalog.count) 张").foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+            }else{
             Picker("",selection:Binding(get:{s.filter},set:{s.refilter($0)})){
                 ForEach(Filter.allCases,id:\.self){f in Text(f.rawValue).tag(f)}
             }.labelsHidden().frame(width:106)
@@ -137,9 +186,19 @@ struct Workbench:View {
                 Text(["\(s.list.isEmpty ? 0:s.index+1) / \(s.list.count)",s.url?.pathExtension.uppercased(),size].compactMap{$0}.joined(separator:"   ·   "))
                     .monospacedDigit().font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth:.infinity).help(s.url?.path ?? "")
-            if s.raw && s.opts.demosaic {Text("AgX").font(.system(size:12,weight:.semibold)).foregroundStyle(.cyan)}
+            }
+            Button(action:s.toggleGrid){
+                Label(s.grid ? "单张":"网格",systemImage:s.grid ? "rectangle":"square.grid.2x2")
+                    .font(.system(size:12,weight:.medium)).frame(width:67,height:27)
+                    .background(s.grid ? accent:Color.white.opacity(0.09),in:Capsule()).contentShape(Capsule())
+            }.buttonStyle(.plain).help(s.grid ? "返回单张  ⌘2 / Esc":"预览整个文件夹  ⌘2")
+            if s.grid{
+                Picker("缩略图大小",selection:$s.tileSize){
+                    Text("小").tag(112);Text("中").tag(168);Text("大").tag(234)
+                }.pickerStyle(.segmented).labelsHidden().frame(width:136)
+            }else{
             icon("缩小  −","minus.magnifyingglass"){s.view.step(0.8)}
-            Button{ s.view.setZoom(s.view.zoom==nil ? 1:nil) }label:{
+            Button{ s.view.toggleZoom() }label:{
                 ZoomReadout(viewport:s.view).frame(width:54,height:16).allowsHitTesting(false)
                     .padding(4).panel(14).contentShape(Rectangle())
             }.buttonStyle(.plain).help("实际像素 Z / 适应窗口 F")
@@ -148,6 +207,7 @@ struct Workbench:View {
             Divider().frame(height:20)
             settings
             icon("照片信息  I","sidebar.right"){s.info.toggle()}.foregroundStyle(s.info ? accent:.primary)
+            }
         }.padding(.horizontal,15).frame(height:51).background(base)
     }
     func arrow(_ delta:Int)->some View{
@@ -210,14 +270,15 @@ struct Workbench:View {
             else {
                 VStack(spacing:0){
                     top
-                    HStack(spacing:0){
+                    if s.grid {FolderGrid(s:s)}
+                    else {HStack(spacing:0){
                         VStack(spacing:0){
                             stage
                             if !s.info {actions}
                             Strip(s:s).id(s.folderVersion)
                         }
                         if s.info{Inspector(s:s)}
-                    }
+                    }}
                 }.background(Color(white:0.043))
             }
             if !s.note.isEmpty{Text(s.note).padding(12).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}

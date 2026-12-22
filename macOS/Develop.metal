@@ -175,7 +175,7 @@ float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c
         float wt=(j<4?1.f:(j<8?.8f:.62f))/(r*r);
         delta+=wt*dc;mass+=wt;
     }
-    delta*=min(1.f,.28f+.60f*strength+.27f*shadow)/mass;
+    delta*=min(1.f,.39f+.60f*strength+.32f*shadow)/mass;
     // Reduce the correction uniformly if it would clip any channel.
     float3 room=select(c,1.f-c,delta>0.f);
     float3 ratio=room/max(abs(delta),1.e-9f);
@@ -213,13 +213,11 @@ kernel void finishRAW(constant Frame& f [[buffer(0)]],device const uchar4* plane
         uint j=pos.y*w+pos.x;
         int3 c=int3(plane[j].rgb);
         int amt=f.sharp&255,th=f.sharp>>8;
-        if(amt && pos.x>0 && pos.y>0 && pos.x+1<w && pos.y+1<h){
+        if((amt || f.nh) && pos.x>0 && pos.y>0 && pos.x+1<w && pos.y+1<h){
             int a=luma(int3(plane[j-1].rgb)),b=luma(int3(plane[j+1].rgb));
             int u=luma(int3(plane[j-w].rgb)),v=luma(int3(plane[j+w].rgb));
-            int hp=4*luma(c)-a-b-u-v;
-            th=max(3,th-int(abs(a-b))-int(abs(u-v)));
-            hp=hp>th?hp-th:hp< -th?hp+th:0;
-            c=clamp(c+(hp*amt+(hp>0?200:-200))/400,0,255);
+            int adjust=detailDelta(luma(c),a,b,u,v,amt,th,f.nh!=0);
+            c=clamp(c+adjust,0,255);
         }
         target[j]=uchar4(uchar3(c.bgr),255);
         int4 bin=int4(c,luma(c));

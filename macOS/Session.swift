@@ -12,6 +12,9 @@ final class Session:ObservableObject {
     @Published var current:Photo?
     @Published var quick:CGImage?
     @Published var filter=Filter.all
+    @Published var grid=false
+    @Published var tileSize=168
+    private(set) var catalog=[URL]()
     @Published var info=true; @Published var busy=false
     @Published var count=0
     @Published var folderVersion=0
@@ -39,8 +42,8 @@ final class Session:ObservableObject {
     }
     func closeFolder(){
         guard !busy else{return}
-        token+=1;pipe.clear();view.show(nil);view.setZoom(nil);current=nil;quick=nil
-        folder=nil;list=[];all=[];count=0;index=0;opts.lock=0
+        token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);current=nil;quick=nil
+        grid=false;catalog=[];folder=nil;list=[];all=[];count=0;index=0;opts.lock=0
     }
     func choose(){choose(at:folder)}
     func choose(at location:URL?){
@@ -67,28 +70,49 @@ final class Session:ObservableObject {
             do{
                 let keys:[URLResourceKey]=[.isRegularFileKey,.isSymbolicLinkKey]
                 let files=try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:keys,options:.skipsHiddenFiles)
-                let raw=selected?.isRAW ?? files.contains{$0.isRAW}
-                let images=files.filter { f in
-                    guard raw ? f.isRAW : standardTypes.contains(f.pathExtension.lowercased()) else{return false}
+                let catalog=files.filter { f in
+                    guard f.isRAW || standardTypes.contains(f.pathExtension.lowercased()) else{return false}
                     let meta=try? f.resourceValues(forKeys:Set(keys))
                     return meta?.isRegularFile==true && meta?.isSymbolicLink==false
                 }.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
+                let raw=selected?.isRAW ?? catalog.contains{$0.isRAW}
+                let images=catalog.filter{$0.isRAW == raw}
                 DispatchQueue.main.async{
                     self.busy=false
                     guard !images.isEmpty else {self.alert("没有找到照片","请选择含有 RAW 或常规图片的文件夹。仅读取当前目录。");return}
-                    self.pipe.clear();self.view.setZoom(nil);self.opts.lock=0
+                    self.pipe.clear();self.view.setZoom(nil,animated:false);self.opts.lock=0
+                    self.grid=false;self.catalog=catalog
                     self.folderVersion+=1;self.folder=dir;self.all=images;self.filter = .all;self.list=images
                     self.count=images.reduce(0){$0+(self.marks[$1].keep ? 1 : 0)}
                     self.recent=Array(([dir.path]+self.recent.filter{$0 != dir.path}).prefix(4))
                     UserDefaults.standard.set(self.recent,forKey:"recent")
-                    self.select(selected.flatMap { path in images.firstIndex{$0.path==path.path} } ?? 0)
-                    if raw && files.contains(where:{standardTypes.contains($0.pathExtension.lowercased())}) {self.toast("已仅载入 RAW，其他图片将保留在原处")}
+                    self.select(selected.flatMap { path in images.firstIndex{$0.lastPathComponent==path.lastPathComponent} } ?? 0)
+                    if raw && catalog.count>images.count {self.toast("单张模式浏览 RAW，切换到网格可查看全部照片")}
                 }
             }catch{DispatchQueue.main.async{self.busy=false;self.alert("无法读取文件夹",error.localizedDescription)}}
         }
     }
+    func toggleGrid(){
+        guard !busy,folder != nil else{return}
+        grid.toggle()
+    }
+    func openTile(_ item:URL){
+        guard grid,!busy else{return}
+        grid=false
+        guard item != url else{return}
+        view.setZoom(nil,animated:false)
+        // Keep single-image export and removal scoped to the active family.
+        if item.isRAW != raw {
+            all=catalog.filter{$0.isRAW==item.isRAW}
+            count=all.reduce(0){$0+(marks[$1].keep ? 1:0)}
+            folderVersion+=1
+            opts.lock=0
+        }else if let n=list.firstIndex(of:item){select(n);return}
+        refilter(.all,stay:item)
+    }
     private var direction=1
     func select(_ n:Int){
+        view.cancelInspection()
         token+=1;let id=token
         current=nil;quick=nil;pipe.preview.cancelAllOperations()
         if n != index {direction=n>index ? 1 : -1}
@@ -158,7 +182,7 @@ final class Session:ObservableObject {
         change{$0.lock=Int32((f.gain*1024).rounded())}
     }
     func trash(bulk:Bool){
-        guard !busy,let url else{return}
+        guard !busy,!grid,let url else{return}
         if bulk && (filter != .all || marks.failure != nil) {toast("请先切换到全部照片并确认标记可读");return}
         let targets=bulk ? all.filter{!marks[$0].keep} : [url]
         guard !targets.isEmpty else {toast("没有未保留的照片");return}
@@ -186,6 +210,7 @@ final class Session:ObservableObject {
             let removed=moved,reason=failure
             DispatchQueue.main.async{
                 self.busy=false; self.pipe.clear(resetThumbs:false)
+                self.catalog.removeAll{removed.contains($0)}
                 self.all.removeAll{removed.contains($0)}
                 self.count=self.all.filter{self.marks[$0].keep}.count
                 self.refilter(self.filter)
@@ -195,6 +220,7 @@ final class Session:ObservableObject {
         }
     }
     func copyKept(){
+        guard !grid else{return}
         let files=all.filter{marks[$0].keep}
         guard !files.isEmpty,!busy else{return}
         let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=true;p.prompt="复制到这里"
@@ -214,9 +240,14 @@ final class Session:ObservableObject {
             }
         }
     }
-    func reveal(){if let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }}
+    func reveal(){if !grid,let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }}
     func handle(_ e:NSEvent)->Bool {
         if busy || !e.modifierFlags.intersection([.command,.control,.option]).isEmpty {return false}
+        if grid {
+            if e.keyCode==53 || e.keyCode==36 { toggleGrid();return true }
+            if e.charactersIgnoringModifiers=="o" {choose();return true}
+            return false
+        }
         switch e.keyCode {
         case 123,126,116:move(-1)
         case 124,125,121:move(1)

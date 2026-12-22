@@ -77,6 +77,7 @@ class Delegate:NSObject,NSApplicationDelegate {
         f.addItem(withTitle:"清除最近记录",action:#selector(clearRecent),keyEquivalent:"").target=self
         f.addItem(withTitle:"关闭窗口",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         let v=menu("显示")
+        v.addItem(withTitle:"切换网格与单张",action:#selector(grid),keyEquivalent:"2").target=self
         v.addItem(withTitle:"适应窗口",action:#selector(fit),keyEquivalent:"0").target=self
         v.addItem(withTitle:"实际像素",action:#selector(actual),keyEquivalent:"1").target=self
         v.addItem(withTitle:"显示或隐藏信息",action:#selector(toggle),keyEquivalent:"i").target=self
@@ -92,12 +93,13 @@ class Delegate:NSObject,NSApplicationDelegate {
     @objc func choose(){s.choose()}
     @objc func reveal(){s.reveal()}
     @objc func exportPhotos(){s.copyKept()}
-    @objc func fit(){s.view.setZoom(nil)}
-    @objc func actual(){s.view.setZoom(1)}
-    @objc func toggle(){s.info.toggle()}
+    @objc func grid(){s.toggleGrid()}
+    @objc func fit(){if !s.grid{s.view.setZoom(nil)}}
+    @objc func actual(){if !s.grid{s.view.setZoom(1)}}
+    @objc func toggle(){if !s.grid{s.info.toggle()}}
     private lazy var aboutWindow = AboutPanel()
     @objc func about(){aboutWindow.makeKeyAndOrderFront(nil)}
-    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击放大，右键或 ⌥ 单击缩小，双击切换实际大小与适应\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n星级不会自动添加保留标记。")}
+    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n星级不会自动添加保留标记。")}
 }
 let app=NSApplication.shared
 let delegate=Delegate()

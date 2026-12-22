@@ -8,7 +8,8 @@ out="$app/Contents"
 res="$out/Resources"
 mkdir -p "$out/MacOS" "$res" .build/Icon.iconset
 cp Info.plist "$out/"
-cp ../LICENSE ../THIRD_PARTY.md ../third_party/LibRaw-0.22.3/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL} Develop.metal "$res/"
+cp ../LICENSE ../THIRD_PARTY.md ../third_party/LibRaw-0.22.3/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL} "$res/"
+cat Detail.h Develop.metal > "$res/Develop.metal"
 for i in 16 32 128 256 512;do
   for n in 1 2;do
     suffix="";if [ "$n" = 2 ];then suffix="@2x";fi

@@ -19,6 +19,7 @@ bool prepare(LibRaw& raw,const DecodeOptions&opt,Params&p){
        s.left_margin+s.width>s.raw_width || s.top_margin+s.height>s.raw_height ||
        d.params.bad_pixels||d.params.dark_frame||opt.noiseReduction||!opt.demosaic)return false;
     p.w=s.width;p.h=s.height;p.flip=s.flip&7;p.tone=opt.tone;
+    p.nh=opt.luma ? 1u:0u;
     p.sharp=opt.sharpen?ClampI(opt.sharpenAmount,0,150):0;
     float iso=d.other.iso_speed;
     p.crop[3]=opt.chroma ? UINT(std::min(12800.f,std::max(100.f,iso))) : 0;

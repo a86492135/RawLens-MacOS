@@ -102,6 +102,19 @@ struct Inspector:View {
                 }.buttonStyle(.plain).help("锁定或释放增益  L")
             }
             Divider()
+            if f.gain>0{
+                HStack(spacing:10){
+                    Text("预览曝光").foregroundStyle(.secondary)
+                    Spacer()
+                    Button{ s.change{$0.exposureThirds=$0.ev-1} }label:{Image(systemName:"minus.circle").frame(width:20,height:22)}
+                        .disabled(s.opts.ev <= -3).help("减少 1/3 EV")
+                    Button(Options.evText(s.opts.ev)){s.change{$0.exposureThirds=0}}
+                        .monospacedDigit().frame(width:64).help("重置为 0 EV")
+                    Button{ s.change{$0.exposureThirds=$0.ev+1} }label:{Image(systemName:"plus.circle").frame(width:20,height:22)}
+                        .disabled(s.opts.ev>=3).help("增加 1/3 EV")
+                }.font(.system(size:12)).buttonStyle(.plain).padding(.vertical,5)
+                Divider()
+            }
             row("输出尺寸",String(format:"%d × %d  (%.1f MP)",image.width,image.height,Double(image.width*image.height)/1e6))
             ForEach(Array(extra.enumerated()),id:\.offset){_,pair in Divider();row(pair[0],pair[1])}
             if s.raw{

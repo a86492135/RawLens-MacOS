@@ -1,4 +1,4 @@
-# RawLens for macOS 2.0.7
+# RawLens for macOS 2.0.8
 
 macOS 版开发 **Jingtian.W**
 
@@ -21,6 +21,12 @@ bash macOS/Tests/run.sh
 - raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
 - 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。其他机身、压缩变体及 CR3、NEF、RAF 尚未做完整回归。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+
+## 2.0.8 单击缩放、网格和预览显影
+
+- 缩放动画使用相同的时间曲线同步改变位置与倍率，时长 235 毫秒。开启系统「减少动态效果」时直接切换。文件夹网格按需生成可见缩略图，使用现有队列和缓存。
+- Detail.h 由 C++ 直接引用，构建脚本也将其拼接到 Metal 源码开头。两条路径按局部梯度抑制平坦区域的亮度噪点，并对边缘做限制幅度的锐化。曝光补偿与自动测光分开计算，默认 +1/3 EV，0 EV 恢复旧版曝光。
+- 在 M1 Max 的合成 DNG 对照测试中，固定 2× 增益，开启捕获锐化，预览补偿设为 0 EV。开启亮度降噪后，暗部亮度标准差由 2.865 降至 2.017，边缘亮度差由 130.104 变为 130.166。默认 +1/3 EV 下暗部均值为 64.726，标准差为 2.474。以上数据只适用于本次 CPU 合成图测试。
 
 ## 2.0.7 缩放与彩噪回归
 

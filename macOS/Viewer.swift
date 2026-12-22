@@ -10,6 +10,7 @@ struct PhotoGeometry {
     var image:CGSize
     var backing:CGFloat
     var fit:CGFloat {min(size.width/image.width,size.height/image.height)*backing}
+    var inspectionZoom:CGFloat {fit>=1 ? fit*2 : 1}
     func limit(_ requested:CGFloat?)->CGFloat? {
         guard let value=requested, value.isFinite, value>fit+1e-7 else{return nil}
         return min(value,max(16,fit*2))
@@ -42,6 +43,8 @@ final class Viewport:NSView {
     private(set) var picture:CGImage?
     private var preview=false
     private var previewRatio:CGFloat?
+    private var pendingInspection:CGPoint?
+    func cancelInspection(){pendingInspection=nil;previewRatio=nil;photoLayer.removeAllAnimations()}
     private(set) var zoom:CGFloat?
     private var center=CGPoint(x:0.5,y:0.5)
     weak var readout:NSTextField? { didSet { updateLabel() } }
@@ -65,6 +68,7 @@ final class Viewport:NSView {
     required init?(coder:NSCoder){fatalError()}
     func show(_ image:CGImage?,preview:Bool=false){
         guard picture !== image || self.preview != preview else{return}
+        photoLayer.removeAllAnimations()
         picture=image;self.preview=preview
         // A gesture on a thumbnail must keep its field of view when the
         // full-resolution image arrives, even if the two pixel sizes differ.
@@ -75,6 +79,10 @@ final class Viewport:NSView {
         if let image {photoLayer.bounds=CGRect(x:0,y:0,width:image.width,height:image.height)}
         position()
         CATransaction.commit()
+        if !preview,let p=pendingInspection,let g=geometry {
+            pendingInspection=nil
+            setZoom(g.inspectionZoom,at:p)
+        }
         window?.invalidateCursorRects(for:self)
     }
     override func layout(){super.layout();position()}
@@ -86,7 +94,7 @@ final class Viewport:NSView {
         if readout.stringValue != text {readout.stringValue=text}
     }
     // No draw(_:), re-decoding, or observable session updates during gestures.
-    private func position(){
+    private func position(animated:Bool=false){
         guard let g=geometry else{updateLabel();return}
         if !preview {
             zoom=g.limit(zoom)
@@ -95,25 +103,53 @@ final class Viewport:NSView {
         let r=g.rect(zoom,center)
         let k=r.width/g.image.width
         CATransaction.begin();CATransaction.setDisableActions(true)
+        let previous=photoLayer.presentation() ?? photoLayer
+        let fromPosition=previous.position,fromTransform=previous.transform
         layer?.masksToBounds=true
         photoLayer.position=r.origin
         photoLayer.setAffineTransform(CGAffineTransform(scaleX:k,y:k))
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Identical timing keeps the focus point fixed throughout the move.
+            let pan=CABasicAnimation(keyPath:"position")
+            pan.fromValue=NSValue(point:fromPosition);pan.toValue=NSValue(point:r.origin)
+            let scale=CABasicAnimation(keyPath:"transform")
+            scale.fromValue=NSValue(caTransform3D:fromTransform)
+            scale.toValue=NSValue(caTransform3D:photoLayer.transform)
+            let group=CAAnimationGroup()
+            group.duration=0.235
+            pan.duration=group.duration;scale.duration=group.duration
+            group.animations=[pan,scale]
+            group.timingFunction=CAMediaTimingFunction(controlPoints:0.20,0.72,0.24,1)
+            photoLayer.add(group,forKey:"inspection")
+        }
         CATransaction.commit()
         updateLabel()
     }
-    func setZoom(_ value:CGFloat?,at point:CGPoint?=nil){
+    func toggleZoom(at point:CGPoint?=nil){
+        if zoom != nil || pendingInspection != nil {setZoom(nil);return}
+        guard let g=geometry,!preview else{
+            pendingInspection=point ?? CGPoint(x:bounds.midX,y:bounds.midY)
+            return
+        }
+        setZoom(g.inspectionZoom,at:point)
+    }
+    func setZoom(_ value:CGFloat?,at point:CGPoint?=nil,animated:Bool=true){
+        pendingInspection=nil
+        if !animated {photoLayer.removeAnimation(forKey:"inspection")}
+        let wasFit=zoom==nil
         guard let g=geometry else {zoom=value;center=CGPoint(x:0.5,y:0.5);return}
         previewRatio=nil
         let old=g.rect(zoom,center)
         zoom=g.limit(value)
         center=g.anchor(from:old,at:point ?? CGPoint(x:bounds.midX,y:bounds.midY),to:zoom)
-        position()
+        position(animated:animated)
+        if wasFit != (zoom==nil) {modifierChanged()}
     }
-    func step(_ mult:CGFloat,at point:CGPoint?=nil){
+    func step(_ mult:CGFloat,at point:CGPoint?=nil,animated:Bool=true){
         guard let g=geometry,mult.isFinite,mult>0 else{return}
         let next=(g.limit(zoom) ?? g.fit)*mult
         if zoom==nil && next<=g.fit {return}
-        setZoom(next,at:point)
+        setZoom(next,at:point,animated:animated)
         if preview {previewRatio=zoom.map{$0/g.fit}}
     }
     private static func lens(_ out:Bool)->NSCursor {
@@ -129,7 +165,7 @@ final class Viewport:NSView {
         return NSCursor(image:img,hotSpot:NSPoint(x:11,y:11))
     }
     private static let plus=lens(false),minus=lens(true)
-    private var cursor:NSCursor{NSEvent.modifierFlags.contains(.option) ? Self.minus:Self.plus}
+    private var cursor:NSCursor{zoom != nil || NSEvent.modifierFlags.contains(.option) ? Self.minus:Self.plus}
     override func resetCursorRects(){
         super.resetCursorRects()
         if picture != nil {addCursorRect(visibleRect,cursor:cursor)}
@@ -150,21 +186,19 @@ final class Viewport:NSView {
             win.invalidateCursorRects(for:self);cursor.set()
         }
     }
-    private var start=CGPoint.zero,previous=CGPoint.zero,dragged=false,wasFit=true
+    private var start=CGPoint.zero,previous=CGPoint.zero,dragged=false
     private func local(_ event:NSEvent)->CGPoint{convert(event.locationInWindow,from:nil)}
     override func mouseDown(with event:NSEvent){
         start=local(event);previous=start;dragged=false
-        if event.clickCount==1 {wasFit=zoom==nil}
     }
     override func mouseUp(with event:NSEvent){
         let p=local(event)
         defer{if bounds.contains(p){cursor.set()}else{NSCursor.arrow.set()}}
-        guard !dragged,bounds.contains(p),let g=geometry else{return}
-        if event.modifierFlags.contains(.option){step(0.5,at:p)}
-        else if event.clickCount==2{setZoom(wasFit ? (g.fit>=1 ? g.fit*2 : 1) : nil,at:start)}
-        else {step(2,at:p)}
+        guard !dragged,bounds.contains(p),event.clickCount==1 else{return}
+        if event.modifierFlags.contains(.option){setZoom(nil)}
+        else {toggleZoom(at:p)}
     }
-    override func rightMouseDown(with event:NSEvent){Self.minus.set();step(0.5,at:local(event))}
+    override func rightMouseDown(with event:NSEvent){Self.minus.set();setZoom(nil)}
     override func rightMouseUp(with event:NSEvent){cursor.set()}
     override func mouseDragged(with event:NSEvent){
         let p=local(event)
@@ -174,14 +208,14 @@ final class Viewport:NSView {
         NSCursor.closedHand.set()
         let r=g.rect(zoom,center)
         center.x-=(p.x-previous.x)/r.width;center.y-=(p.y-previous.y)/r.height
-        previous=p;position()
+        previous=p;photoLayer.removeAnimation(forKey:"inspection");position()
     }
-    override func magnify(with event:NSEvent){step(max(0.05,1+event.magnification),at:local(event))}
-    override func smartMagnify(with event:NSEvent){setZoom(zoom==nil ? 1:nil,at:local(event))}
+    override func magnify(with event:NSEvent){step(max(0.05,1+event.magnification),at:local(event),animated:false)}
+    override func smartMagnify(with event:NSEvent){toggleZoom(at:local(event))}
     override func scrollWheel(with event:NSEvent){
         guard event.scrollingDeltaY != 0 else{return}
         let delta=event.scrollingDeltaY*(event.hasPreciseScrollingDeltas ? 0.006 : 0.14)
-        step(exp(max(-0.6,min(0.6,delta))),at:local(event))
+        step(exp(max(-0.6,min(0.6,delta))),at:local(event),animated:!event.hasPreciseScrollingDeltas)
     }
 }
 struct ZoomReadout:NSViewRepresentable {

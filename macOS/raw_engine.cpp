@@ -1,5 +1,6 @@
 // RawLens macOS port, adapted from src/ for Apple platforms, 2026-12-22. GPL-3.0-only.
 #include "raw_engine.h"
+#include "Detail.h"
 #include "dcp.h"
 #include "libraw/libraw.h"
 #include <dispatch/dispatch.h>
@@ -429,7 +430,9 @@ static double AgxSigmoid(double x) {
     return sgn * scale * e + py;
 }
 
-void BuildAgxYLut(float sceneGain, std::vector<float> &yLut) {
+void BuildAgxYLut(float sceneGain, std::vector<float> &yLut,int thirds) {
+    const double factor=std::exp2(std::clamp(thirds,-3,3)/3.0);
+    const double sceneWhite=.18*std::exp2(6.5);
     yLut.resize(65536);
     if (!(sceneGain > 0.0f)) sceneGain = 1.0f;
     // 场景曝光增益与 +0.7EV baseline exposure 一起折进 log2 输入：
@@ -439,7 +442,9 @@ void BuildAgxYLut(float sceneGain, std::vector<float> &yLut) {
         const double v = (double)i / 65535.0;
         // yLut：线性通道 -> log2 -> sigmoid -> 2.4 线性化
         double xn = 0.0;
-        const double x = v * exposure;
+        // Gradually roll off positive exposure compensation at scene white.
+        const double base=v*exposure;
+        const double x=base*factor/(1.0+std::max(0.0,factor-1.0)*base/sceneWhite);
         if (x > 0.0) {
             xn = (std::log2(x / 0.18) + 10.0) / 16.5;
             if (xn < 0.0) xn = 0.0;
@@ -565,22 +570,7 @@ float SceneGainFromHistogram(const uint32_t hist[256], uint64_t count,
     return (float)gain;
 }
 
-static void ReduceBgraHistogram(const std::vector<std::vector<uint32_t>> &local, int nthreads,
-                                ImageData &img) {
-    std::memset(img.histR, 0, sizeof(img.histR));
-    std::memset(img.histG, 0, sizeof(img.histG));
-    std::memset(img.histB, 0, sizeof(img.histB));
-    std::memset(img.histL, 0, sizeof(img.histL));
-    for (int t = 0; t < nthreads; ++t) {
-        const uint32_t *hr = local[t].data();
-        for (int i = 0; i < 256; ++i) {
-            img.histR[i] += hr[i];
-            img.histG[i] += hr[256 + i];
-            img.histB[i] += hr[512 + i];
-            img.histL[i] += hr[768 + i];
-        }
-    }
-}
+
 
 // 三角抖动（TPDF）：每个像素、每个通道独立，峰峰值 ±0.5 LSB。
 // 返回以 1/64 LSB 为单位的整数，直接加到 LUT 定点值上再 >>6。
@@ -747,8 +737,8 @@ static inline void AgxMapPixel(int r16, int g16, int b16, uint64_t h,
     int o1 = (int)(ClampF01(sg) * 65535.0f + 0.5f);
     int o2 = (int)(ClampF01(sb) * 65535.0f + 0.5f);
     rr = ((int)oetf[o0] + TriDither(h, 0)) >> 6;
-    gg = ((int)oetf[o1] + TriDither(h, 12)) >> 6;
-    bb = ((int)oetf[o2] + TriDither(h, 24)) >> 6;
+    gg = ((int)oetf[o1] + TriDither(h, 0)) >> 6;
+    bb = ((int)oetf[o2] + TriDither(h, 0)) >> 6;
     rr = ClampI(rr, 0, 255);
     gg = ClampI(gg, 0, 255);
     bb = ClampI(bb, 0, 255);
@@ -762,8 +752,8 @@ static inline void MapDisplayPixel(int r, int g, int b, uint64_t h, bool agx,
         return;
     }
     rr = (int)(lut[r] + TriDither(h, 0)) >> 6;
-    gg = (int)(lut[g] + TriDither(h, 12)) >> 6;
-    bb = (int)(lut[b] + TriDither(h, 24)) >> 6;
+    gg = (int)(lut[g] + TriDither(h, 0)) >> 6;
+    bb = (int)(lut[b] + TriDither(h, 0)) >> 6;
     rr = ClampI(rr, 0, 255);
     gg = ClampI(gg, 0, 255);
     bb = ClampI(bb, 0, 255);
@@ -776,7 +766,7 @@ static void CleanChromaHalf(ushort (*src)[4], int w, int h, int colors, float is
     if (colors < 3 || w < 16 || h < 16) return;
     const bool strong = iso > 3200.0f;
     const int R = strong ? 6 : (iso>=800 ? 4 : 2);
-    const float blend=std::min(1.f,.28f+.72f*std::sqrt(std::max(0.f,iso)/3200.f));
+    const float blend=std::min(1.f,.39f+.68f*std::sqrt(std::max(0.f,iso)/3200.f));
     const float ss = strong ? 3.2f : 2.4f;
     const float sy = strong ? 8.0f : 6.0f;
     const float sc = strong ? 14.0f : 10.0f;
@@ -1027,7 +1017,7 @@ static void DebugAgxScene(const ushort (*src)[4], int w, int h, int colors,
                  (unsigned long long)overAgx);
 }
 
-static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked, bool chroma,const profile::Correction &map,
+static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked, bool chroma, bool luma, int thirds,const profile::Correction &map,
                                std::shared_ptr<ImageData> &img, std::wstring &err) {
     const auto &S = raw.imgdata.sizes;
     ushort(*src)[4] = raw.imgdata.image;
@@ -1077,7 +1067,7 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
         int p50bin = -1;
         ComputeSceneHistogram(src, sw, sh, colors, sceneHist, sceneCount);
         const float gain = locked ? locked / 1024.f : SceneGainFromHistogram(sceneHist, sceneCount, &p50bin);
-        BuildAgxYLut(gain, agxYStorage);
+        BuildAgxYLut(gain, agxYStorage,thirds);
         agxY = agxYStorage.data();
         agxOetf = GetAgxOetf().data();
         img->sceneGain = gain;
@@ -1085,16 +1075,10 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
         DebugAgxScene(src, sw, sh, colors, gain, p50bin, sceneHist, sceneCount);
     }
 
-    const int nthreads = slices(oh);
-    std::vector<std::vector<uint32_t>> local((size_t)nthreads, std::vector<uint32_t>(1024, 0));
     uint8_t *dst = img->bgra.data();
 
     if (flip == 0) {
-        parallelRows(0,sh,[&](int first,int end,int tid){
-            uint32_t *hr = local[tid].data();
-            uint32_t *hg = hr + 256;
-            uint32_t *hb = hg + 256;
-            uint32_t *hl = hb + 256;
+        parallelRows(0,sh,[&](int first,int end,int){
             for (int y = first; y < end; ++y) {
                 const ushort (*s)[4] = src + (size_t)y * sw;
                 uint8_t *d = dst + (size_t)y * sw * 4;
@@ -1114,19 +1098,11 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
                     d[1] = (uint8_t)gg;
                     d[2] = (uint8_t)rr;
                     d[3] = 255;
-                    ++hr[rr];
-                    ++hg[gg];
-                    ++hb[bb];
-                    ++hl[(rr * 77 + gg * 150 + bb * 29) >> 8];
                 }
             }
         });
     } else {
-        parallelRows(0,oh,[&](int first,int end,int tid){
-            uint32_t *hr = local[tid].data();
-            uint32_t *hg = hr + 256;
-            uint32_t *hb = hg + 256;
-            uint32_t *hl = hb + 256;
+        parallelRows(0,oh,[&](int first,int end,int){
             for (int oy = first; oy < end; ++oy) {
                 uint8_t *d = dst + (size_t)oy * ow * 4;
                 for (int ox = 0; ox < ow; ++ox, d += 4) {
@@ -1151,22 +1127,18 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
                     d[1] = (uint8_t)gg;
                     d[2] = (uint8_t)rr;
                     d[3] = 255;
-                    ++hr[rr];
-                    ++hg[gg];
-                    ++hb[bb];
-                    ++hl[(rr * 77 + gg * 150 + bb * 29) >> 8];
                 }
             }
         });
     }
-    ReduceBgraHistogram(local, nthreads, *img);
-    if (sharpenAmount > 0) SharpenBgra(img->bgra, img->w, img->h, sharpenAmount,SharpenThreshold(raw.imgdata.other.iso_speed));
+    SharpenBgra(img->bgra,ow,oh,sharpenAmount,SharpenThreshold(raw.imgdata.other.iso_speed),luma);
+    BuildHistogram(img->bgra.data(),ow,oh,*img);
     return true;
 }
 
 // 亮度通道 3x3 高通锐化：阈值以下不处理，避免把平坦区噪声一起放大。
-void SharpenBgra(std::vector<uint8_t> &bgra, int w, int h, int amountPct,int threshold) {
-    if (amountPct <= 0 || w < 3 || h < 3) return;
+void SharpenBgra(std::vector<uint8_t> &bgra, int w, int h, int amountPct,int threshold,bool smoothNoise) {
+    if ((amountPct <= 0 && !smoothNoise) || w < 3 || h < 3) return;
     if (bgra.size() < (size_t)w * h * 4) return;
     std::vector<uint8_t> y((size_t)w * h);
     parallelRows(0,h,[&](int first,int end,int){
@@ -1185,12 +1157,7 @@ void SharpenBgra(std::vector<uint8_t> &bgra, int w, int h, int amountPct,int thr
             const uint8_t *yd = yc + w;
             uint8_t *p = bgra.data() + ((size_t)row * w + 1) * 4;
             for (int x = 1; x < w - 1; ++x, p += 4) {
-                int hp = 4 * yc[x] - yu[x] - yd[x] - yc[x - 1] - yc[x + 1];
-                const int th=std::max(3,threshold-std::abs(yc[x-1]-yc[x+1])-std::abs(yu[x]-yd[x]));
-                if (hp > th) hp -= th;
-                else if (hp < -th) hp += th;
-                else continue;
-                int d = (hp * amt + (hp > 0 ? 200 : -200)) / 400;
+                int d=detailDelta(yc[x],yc[x-1],yc[x+1],yu[x],yd[x],amt,threshold,smoothNoise);
                 if (!d) continue;
                 p[0] = (uint8_t)ClampI((int)p[0] + d, 0, 255);
                 p[1] = (uint8_t)ClampI((int)p[1] + d, 0, 255);
@@ -1575,7 +1542,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
 
     // 首选：直接在 16-bit 线性数据上做显示映射，省掉一次全图拷贝，
     // 并用百分位白点 + 柔性高光肩部避免溢出。
-    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, correction, img, err)) {
+    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, opt.luma, opt.exposureThirds, correction, img, err)) {
         double t4 = NowMs();
         ExtractExif(*raw, path, img->exif);
         img->exif.width = img->w;
@@ -1646,7 +1613,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
     }
     double t5 = NowMs();
     LibRaw::dcraw_clear_mem(mem);
-    if (sharpenAmount > 0) SharpenBgra(img->bgra, w, h, sharpenAmount,SharpenThreshold(raw->imgdata.other.iso_speed));
+    SharpenBgra(img->bgra,w,h,sharpenAmount,SharpenThreshold(raw->imgdata.other.iso_speed),opt.luma);
     BuildHistogram(img->bgra.data(), w, h, *img);
     ExtractExif(*raw, path, img->exif);
     img->exif.width = w;

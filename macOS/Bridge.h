@@ -5,6 +5,8 @@ typedef struct {
     bool metal, demosaic, sharpen, embedded, dcp, xtrans, noise;
     int quality, tone, locked;
     bool disableChroma;
+    int exposureThirds;
+    bool luma;
 } RLSettings;
 @interface RLFrame : NSObject
 @property(nonatomic,readonly,nullable) CGImageRef image;
