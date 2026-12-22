@@ -5,8 +5,8 @@
 <p align="center"><strong>放大看焦点，左右比连拍，一键留下原片。</strong></p>
 <p align="center">macOS 版作者 <strong>Jingtian.W</strong>　·　Apple Silicon　·　macOS 13+</p>
 <p align="center">
-  <a href="https://github.com/a86492135/RawLens-macOS/releases/download/v2.0.10/RawLens-2.0.10-arm64.dmg"><strong>下载 2.0.10 安装镜像（DMG）</strong></a>
-  　·　<a href="https://github.com/a86492135/RawLens-macOS/releases/tag/v2.0.10">更新记录与校验值</a>
+  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.11/RawLens-2.0.11-arm64.dmg"><strong>下载 2.0.11 安装镜像（DMG）</strong></a>
+  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.11">更新记录与校验值</a>
   　·　<a href="macOS/使用说明.txt">完整使用说明</a>
 </p>
 
@@ -66,13 +66,17 @@
 
 </details>
 
-## 2.0.10 有哪些变化
+## 在应用内检查更新
 
-- **预览曝光**　默认提高到 +0.60 EV。单张模式下可以按 0.10 EV 微调，已有的手动曝光设置仍会保留。
-- **噪点和细节**　略微加强暗部亮度降噪和彩噪抑制，增加连续细线的锐化力度，保留强边缘的锐化上限。仅影响 RAW 预览。
-- **首页**　拖入照片或文件夹即可开始选片。也可以点击「选择照片或文件夹」从磁盘打开。
+从 2.0.11 开始，首页右上角、菜单栏的「RawLens」菜单和「关于 RawLens」窗口都可以**检查更新**。默认每 24 小时最多自动检查一次 GitHub 正式版。只有发现新版时才会主动弹窗。取消勾选「自动检查更新」后，仍然可以手动检查。
 
-[构建与测试方法](macOS/README.md)　·　[回归测试](macOS/Tests/README.md)　·　[全部版本](https://github.com/a86492135/RawLens-macOS/releases)
+1. 在弹窗里看更新内容和安装包大小，点**下载新版**。下载只在点击后开始，可随时取消。
+2. 校验完成后点**在访达中显示**，退出 RawLens，再打开下载好的 DMG。
+3. 把 RawLens 拖到「应用程序」，选**替换**，推出磁盘映像。原片和选片标记不受影响。
+
+检查失败时可点「重试」或打开 GitHub 发布页。自动检查不上传照片、文件路径或选片记录。
+
+[构建与测试方法](macOS/README.md)　·　[回归测试](macOS/Tests/README.md)　·　[全部版本](https://github.com/a86492135/RawLens-MacOS/releases)
 
 ## 作者、来源与许可
 
