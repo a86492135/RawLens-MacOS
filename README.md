@@ -72,7 +72,7 @@
 - **浏览**　网格显示星级，单张切换和胶片条滚动加入缓动。快速连翻时缩短等待，系统开启「减少动态效果」时关闭相应动画。右侧参数分组显示，评分与保留按钮固定在底部。
 - **解包**　M1 Max 上两张 Sony α1 II 无损 ARW 的解包中位数分别从 101 降到 72 毫秒、从 99 降到 62 毫秒。两张图的传感器数据都与旧版逐字节一致。结果只适用于本次样片和解包阶段。
 
-[构建与测试方法](macOS/README.md)　·　[反馈问题](https://github.com/a86492135/RawLens-macOS/issues)　·　[全部版本](https://github.com/a86492135/RawLens-macOS/releases)
+[构建与测试方法](macOS/README.md)　·　[回归测试](macOS/Tests/README.md)　·　[全部版本](https://github.com/a86492135/RawLens-macOS/releases)
 
 ## 作者、来源与许可
 
