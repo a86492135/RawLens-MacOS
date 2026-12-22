@@ -12,6 +12,13 @@
 
  */
 
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <memory>
+#include <atomic>
+#include <algorithm>
+#include <cstdlib>
+#endif
 #include "../../internal/dcraw_defs.h"
 
 
@@ -79,8 +86,90 @@ void LibRaw::packed_tiled_dng_load_raw()
 }
 
 
+#pragma push_macro("data_error")
+#undef data_error
 void LibRaw::sony_ljpeg_load_raw()
 {
+#ifdef __APPLE__
+  // RawLens macOS, 2026-12-22. Only independent four-channel Sony JPEG
+  // tiles with exact sensor coverage. Never share the input cursor or
+  // predictor state between workers. Keep the original reader as fallback.
+  if (raw_image && tile_width==512 && tile_length==512 && raw_width%512==0 &&
+      raw_height%512==0 && raw_width && raw_height && !dng_version &&
+      !std::getenv("RAWLENS_SONY_SERIAL")) {
+    const int nx=raw_width/512, nt=nx*(raw_height/512);
+    const INT64 table=ftell(ifp), fileSize=ifp->size();
+    auto parallel=[&]() -> bool {
+      if(nt<4 || nt>1024 || table<0 || table+nt*4LL>fileSize)return false;
+      std::vector<INT64> logical(nt);
+      for(int i=0;i<nt;++i) {
+        logical[i]=get4();
+        if(logical[i]<table+nt*4LL || logical[i]>=fileSize)return false;
+      }
+      // The TIFF directory is row-major, Sony stores the payload in
+      // column order. Sort only the boundaries, not the output positions.
+      auto off=logical;
+      std::sort(off.begin(),off.end());
+      off.push_back(fileSize);
+      // The final tile can have a trailing preview. Bound total memory
+      // independently of the size reported by the TIFF directory.
+      const INT64 cap=2LL<<20;
+      off[nt]=std::min<INT64>(fileSize,off[nt-1]+cap);
+      for(int i=0;i<nt;++i)if(off[i+1]-off[i]>cap||off[i+1]-off[i]<32)return false;
+      const INT64 length=off[nt]-off[0];
+      if(length<=0||length>192LL*1024*1024)return false;
+      std::vector<unsigned char> payload(static_cast<size_t>(length));
+      if(fseek(ifp,off[0],SEEK_SET)||fread(payload.data(),1,length,ifp)!=length)return false;
+      std::atomic<int> next{0};
+      std::atomic<bool> failed{false};
+      auto worker=[&](size_t) {
+        try{
+          auto decoder=std::make_unique<LibRaw>();
+          while(!failed.load(std::memory_order_relaxed)){
+            int k=next.fetch_add(1,std::memory_order_relaxed);
+            if(k>=nt)break;
+            auto bound=std::upper_bound(off.begin(),off.end(),logical[k]);
+            LibRaw_buffer_datastream stream(payload.data()+(logical[k]-off[0]),*bound-logical[k]);
+            struct jhead head={};
+            decoder->ifp=&stream;
+            try {
+              if(!decoder->ljpeg_start(&head,0) || head.algo!=0xc3 || head.clrs!=4 ||
+                 head.sraw || head.wide!=256 || head.high!=256 || head.bits<1 ||
+                 head.bits>16 || !head.row || !head.restart)
+                failed=true;
+              else {
+                const int top=k/nx*512,left=k%nx*512;
+                for(int y=0;y<256;++y){
+                  auto src=decoder->ljpeg_row(y,&head);
+                  auto even=&RAW(top+y*2,left);
+                  auto odd=even+raw_width;
+                  for(int x=0;x<256;++x,src+=4){
+                    even[2*x]=src[0];even[2*x+1]=src[1];
+                    odd[2*x]=src[2];odd[2*x+1]=src[3];
+                  }
+                }
+                if(decoder->libraw_internal_data.unpacker_data.data_error)failed=true;
+              }
+            }catch(...){failed=true;}
+            decoder->ifp=nullptr;
+            decoder->ljpeg_end(&head);
+          }
+        }catch(...){failed=true;}
+      };
+      dispatch_apply_f(std::min(8,nt),DISPATCH_APPLY_AUTO,&worker,[](void *context,size_t i){
+          (*static_cast<decltype(worker)*>(context))(i);
+      });
+      return !failed.load();
+    };
+    bool decoded=false;
+    checkCancel();
+    try { decoded=parallel(); }catch(...){decoded=false;}
+    checkCancel();
+    if(fseek(ifp,table+(decoded?4LL*nt:0),SEEK_SET))throw LIBRAW_EXCEPTION_IO_CORRUPT;
+    if(decoded)return;
+  }
+#endif
+
   unsigned trow = 0, tcol = 0, jrow, jcol, row, col;
   INT64 save;
   struct jhead jh;
@@ -120,6 +209,7 @@ void LibRaw::sony_ljpeg_load_raw()
   }
 }
 
+#pragma pop_macro("data_error")
 void LibRaw::nikon_coolscan_load_raw()
 {
   int clrs = colors == 3 ? 3 : 1;
