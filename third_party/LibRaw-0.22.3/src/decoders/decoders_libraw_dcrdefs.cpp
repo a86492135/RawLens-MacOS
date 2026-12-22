@@ -18,6 +18,68 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdlib>
+#include <vector>
+#include <cstring>
+// RawLens macOS, 2026-12-23. Fast path for Sony's single-table lossless
+// JPEG, predictor 1, four interleaved components, no restart segments.
+// A failed probe leaves the LibRaw input cursor and predictor untouched.
+static bool readSonyTile(const unsigned char *data,size_t size,
+                         const unsigned short *codes,int precision,
+                         unsigned short *dst,int stride,
+                         std::vector<unsigned char>& scratch) {
+  const int depth=codes[0];
+  if(depth<1 || depth>11 || precision!=14)return false;
+  // The table packs total bit consumption and difference width together.
+  unsigned short lookup[2048];
+  for(int j=0;j<(1<<depth);++j){
+    unsigned prefix=codes[j+1]>>8, extra=codes[j+1]&255;
+    if(extra>14 || prefix>unsigned(depth))return false;
+    lookup[j]=prefix ? ((prefix+extra)<<8)|extra : 0;
+  }
+  // Remove FF stuffing once per tile rather than per sample. The final
+  // padding supports bounded word reads, never extra decoded samples.
+  scratch.resize(size+8);
+  size_t n=0,i=0;
+  while(i<size){
+    unsigned byte=data[i++];
+    if(byte==255){
+      if(i==size)return false;
+      if(data[i]==0xd9)break;
+      if(data[i++]!=0)return false;
+    }
+    scratch[n++]=static_cast<unsigned char>(byte);
+  }
+  if(i==size || data[i]!=0xd9 || n==0)return false;
+  memset(scratch.data()+n,0,8);
+  unsigned pos=0;
+  int initial[4]={8192,8192,8192,8192};
+  for(int y=0;y<256;++y){
+    auto top=dst+2*y*stride;
+    auto bottom=top+stride;
+    int rgb[4]={initial[0],initial[1],initial[2],initial[3]};
+    for(int x=0;x<256;++x){
+      for(int c=0;c<4;++c){
+        if((pos>>3)>=n)return false;
+        unsigned word;
+        memcpy(&word,scratch.data()+(pos>>3),4);
+        word=__builtin_bswap32(word)<<(pos&7);
+        unsigned entry=lookup[word>>(32-depth)];
+        unsigned used=entry>>8,extra=entry&255;
+        if(!used)return false;
+        pos+=used;
+        int mask=(1<<extra)-1;
+        int value=(word>>(32-used))&mask;
+        rgb[c]+=value-((value<(1<<extra)/2)?mask:0);
+        if(unsigned(rgb[c])>=16384)return false;
+      }
+      if(!x)memcpy(initial,rgb,sizeof rgb);
+      top[2*x]=rgb[0];top[2*x+1]=rgb[1];
+      bottom[2*x]=rgb[2];bottom[2*x+1]=rgb[3];
+    }
+  }
+  return pos<=8*n && 8*n-pos<8;
+}
+
 #endif
 #include "../../internal/dcraw_defs.h"
 
@@ -120,10 +182,12 @@ void LibRaw::sony_ljpeg_load_raw()
       if(length<=0||length>192LL*1024*1024)return false;
       std::vector<unsigned char> payload(static_cast<size_t>(length));
       if(fseek(ifp,off[0],SEEK_SET)||fread(payload.data(),1,length,ifp)!=length)return false;
+      const bool fast=!std::getenv("RAWLENS_SONY_LEGACY");
       std::atomic<int> next{0};
       std::atomic<bool> failed{false};
       auto worker=[&](size_t) {
         try{
+          std::vector<unsigned char> scratch;
           auto decoder=std::make_unique<LibRaw>();
           while(!failed.load(std::memory_order_relaxed)){
             int k=next.fetch_add(1,std::memory_order_relaxed);
@@ -139,7 +203,15 @@ void LibRaw::sony_ljpeg_load_raw()
                 failed=true;
               else {
                 const int top=k/nx*512,left=k%nx*512;
-                for(int y=0;y<256;++y){
+                const auto start=stream.tell();
+                const auto len=*bound-logical[k];
+                bool direct=fast && head.psv==1 && head.restart==INT_MAX &&
+                    head.huff[0] && head.huff[0]==head.huff[1] &&
+                    head.huff[0]==head.huff[2] && head.huff[0]==head.huff[3] &&
+                    start>0 && start<len &&
+                    readSonyTile(payload.data()+(logical[k]-off[0])+start,len-start,
+                                 head.huff[0],head.bits,&RAW(top,left),raw_width,scratch);
+                if(!direct)for(int y=0;y<256;++y){
                   auto src=decoder->ljpeg_row(y,&head);
                   auto even=&RAW(top+y*2,left);
                   auto odd=even+raw_width;
