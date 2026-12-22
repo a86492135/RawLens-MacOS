@@ -55,7 +55,7 @@
     RLFrame *f=[RLFrame new];f.rows=@[];f.error=@"";f.engine=@"";f.bins=[NSData data];
     try{
         DecodeOptions o;o.cancel=&_cancelled;o.metal=c.metal;o.demosaic=c.demosaic;o.sharpen=c.sharpen;o.colorMode=c.embedded;
-        o.dcp=c.dcp;o.xtrans=c.xtrans;o.noiseReduction=c.noise;o.quality=c.quality;o.tone=c.tone;o.lockedGain=c.locked;
+        o.dcp=c.dcp;o.xtrans=c.xtrans;o.noiseReduction=c.noise;o.quality=c.quality;o.tone=c.tone;o.lockedGain=c.locked;o.chroma=!c.disableChroma;
         std::shared_ptr<ImageData> data;
         std::wstring err;
         if(DecodeFullRaw(WidenUtf8(path.fileSystemRepresentation),o,&_cancelled,0,data,err)){

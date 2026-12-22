@@ -10,13 +10,18 @@ extension URL {
 
 struct Options: Codable, Equatable {
     var metal = true, demosaic = true, sharpen = true, embedded = false
-    var dcp = false, xtrans = false, noise = false, agx = true
+    var dcp = false, xtrans = false, noise = false
     var quality: Int32 = 11
     var prefetch = true, histogram = true, key = "q"
     var lock: Int32 = 0
+    var disableChroma:Bool?
+    var chroma:Bool {
+        get {disableChroma != true}
+        set {disableChroma = !newValue}
+    }
     var settings: RLSettings {
         RLSettings(metal: metal, demosaic: demosaic, sharpen: sharpen, embedded: embedded,
-                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: agx ? 1 : 0, locked: lock)
+                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma)
     }
     static func read() -> Options {
         guard let data = UserDefaults.standard.data(forKey:"options"),
@@ -107,7 +112,7 @@ final class Photo {
             rows = f.rows
             engine = f.engine
             ms = f.ms
-            gain = options.agx && options.demosaic ? f.gain : 0
+            gain = options.demosaic ? f.gain : 0
             hist = f.bins.withUnsafeBytes { Array($0.bindMemory(to:UInt32.self)) }
             return
         }
@@ -121,8 +126,16 @@ final class Photo {
         engine = "ImageIO · "+url.pathExtension.uppercased()
         let exif = info["{Exif}"] as? [String:Any] ?? [:]
         let tiff = info["{TIFF}"] as? [String:Any] ?? [:]
-        for (k,v) in [("相机",tiff["Model"]),("镜头",exif["LensModel"]),("拍摄时间",exif["DateTimeOriginal"]),("焦距",exif["FocalLength"]),("光圈",exif["FNumber"]),("快门 (s)",exif["ExposureTime"]),("ISO",(exif["ISOSpeedRatings"] as? [Int])?.first)] {
+        for (k,v) in [("相机",tiff["Model"]),("镜头",exif["LensModel"]),("拍摄时间",exif["DateTimeOriginal"]),("ISO",(exif["ISOSpeedRatings"] as? [Int])?.first)] {
             if let v { rows.append([k,String(describing:v)]) }
+        }
+        if let x=exif["FocalLength"] as? Double,x>0 {rows.append(["焦距",String(format:"%.4g mm",x)])}
+        if let x=exif["FNumber"] as? Double,x>0 {rows.append(["光圈",String(format:"f/%.3g",x)])}
+        if let x=exif["ExposureTime"] as? Double,x>0 {
+            rows.append(["快门",x<0.5 ? String(format:"1/%.0f s",1/x) : String(format:"%.3g s",x)])
+        }
+        if let n=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize {
+            rows.append(["大小",ByteCountFormatter.string(fromByteCount:Int64(n),countStyle:.file)])
         }
         if let ctx = CGContext(data:nil,width:512,height:512,bitsPerComponent:8,bytesPerRow:2048,
             space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),let ptr=ctx.data {

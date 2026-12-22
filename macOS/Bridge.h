@@ -4,6 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef struct {
     bool metal, demosaic, sharpen, embedded, dcp, xtrans, noise;
     int quality, tone, locked;
+    bool disableChroma;
 } RLSettings;
 @interface RLFrame : NSObject
 @property(nonatomic,readonly,nullable) CGImageRef image;

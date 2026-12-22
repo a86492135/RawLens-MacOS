@@ -1,66 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let accent = Color(red:0.38,green:0.83,blue:0.76)
-private let base = Color(white:0.113)
-private let raised = Color(white:0.15)
-
-struct Histogram: View {
-    let bins:[UInt32]
-    var body:some View {
-        Canvas { ctx,size in
-            guard bins.count==1024 else{return}
-            let peak = sqrt(Double(max(1,bins.prefix(768).sorted()[759])))
-            for i in 1...3 {
-                let x=size.width*Double(i)/4
-                ctx.fill(Path(CGRect(x:x,y:0,width:1,height:size.height)),with:.color(.white.opacity(0.12)))
-            }
-            ctx.blendMode = .plusLighter
-            for (i,color) in [Color.red,.green,.blue,.white].enumerated(){
-                var p=Path();p.move(to:CGPoint(x:0,y:size.height))
-                for j in 0..<256 {
-                    let val=Double(bins[256*i+j])
-                    p.addLine(to:CGPoint(x:size.width*Double(j)/255,y:size.height*(1-min(1,sqrt(val)/peak))))
-                }
-                p.addLine(to:CGPoint(x:size.width,y:size.height));p.closeSubpath()
-                ctx.fill(p,with:.color(color.opacity(i==3 ? 0.12:0.53)))
-            }
-        }.frame(height:102).background(Color.black.opacity(0.36)).cornerRadius(6)
-    }
-}
-
-struct Inspector:View {
-    @ObservedObject var s:Session
-    var body:some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:13){
-                Text(s.url?.lastPathComponent ?? "照片信息").font(.headline).lineLimit(2).textSelection(.enabled)
-                if let f=s.current,let image=f.image {
-                    Text("\(image.width.formatted(.number.grouping(.never))) × \(image.height.formatted(.number.grouping(.never)))")
-                        .font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
-                    if s.opts.histogram {Histogram(bins:f.hist)}
-                    HStack{Text(f.engine).foregroundStyle(accent);Spacer();Text(String(format:"%.0f ms",f.ms)).monospacedDigit()}.font(.caption)
-                    if f.gain>0 {
-                        Button {s.lockGain()} label:{
-                            HStack{
-                                Image(systemName:s.opts.lock==0 ? "lock.open":"lock.fill")
-                                Text(s.opts.lock==0 ? "AgX 自动增益":"AgX 增益已锁定")
-                                Spacer();Text(String(format:"%.2f×",f.gain)).monospacedDigit()
-                            }.padding(8).background(raised,in:RoundedRectangle(cornerRadius:6))
-                        }.buttonStyle(.plain).help("锁定或释放增益  L")
-                    }
-                    Divider()
-                    ForEach(Array(f.rows.enumerated()),id:\.offset) { _,row in
-                        HStack(alignment:.firstTextBaseline,spacing:8){
-                            Text(row[0]).foregroundStyle(.secondary).frame(width:66,alignment:.leading)
-                            Text(row[1]).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                        }.font(.system(size:12))
-                    }
-                }else if s.url != nil && s.current==nil { Text("正在读取拍摄信息…").foregroundStyle(.secondary) }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
-        }.frame(width:250).background(base)
-    }
-}
+let accent = Color(red:0.12,green:0.47,blue:0.97)
+let base = Color(red:0.064,green:0.075,blue:0.098)
+private let raised = Color(white:0.14)
 
 final class Cell:ObservableObject {
     @Published var photo:NSImage?
@@ -89,21 +32,21 @@ struct Thumb:View {
         pipe.thumbs.addOperation(task)
     }
     var body:some View {
-        VStack(spacing:5){
+        Group{
             ZStack{
-                if let photo=cell.photo {Image(nsImage:photo).resizable().scaledToFit()}
+                if let photo=cell.photo {Image(nsImage:photo).resizable().scaledToFill()}
                 else {Image(systemName:"photo").foregroundStyle(.secondary)}
-            }.frame(width:108,height:72).background(Color.black.opacity(0.36))
+            }.frame(width:100,height:65).clipped().background(Color.black.opacity(0.36))
                 .overlay(alignment:.topLeading){
                     if mark.keep{Image(systemName:"checkmark.circle.fill").foregroundStyle(.black,accent).padding(4)}
                 }
                 .overlay(alignment:.bottomLeading){
                     if mark.stars>0{Text(String(repeating:"★",count:mark.stars)).font(.caption2).foregroundStyle(.yellow).padding(2).background(.black.opacity(0.7))}
-                }.cornerRadius(4)
-            Text(url.deletingPathExtension().lastPathComponent).font(.system(size:10,design:.monospaced)).lineLimit(1).truncationMode(.middle).frame(width:104)
-                .foregroundStyle(selected ? accent:Color.secondary)
-        }.padding(4).background(selected ? accent.opacity(0.12):.clear)
-            .overlay(RoundedRectangle(cornerRadius:7).stroke(selected ? accent:.clear,lineWidth:1.5))
+                }
+                .clipShape(RoundedRectangle(cornerRadius:10))
+        }.padding(3)
+            .background(selected ? accent:.clear,in:RoundedRectangle(cornerRadius:13))
+            .overlay(RoundedRectangle(cornerRadius:13).stroke(selected ? Color.white:.clear,lineWidth:2))
             .onAppear{load()}.onDisappear{cell.work?.cancel();cell.work=nil;cell.photo=nil}
     }
 }
@@ -111,7 +54,14 @@ struct Thumb:View {
 struct Strip:View {
     @ObservedObject var s:Session
     var body:some View {
-        ScrollViewReader{ proxy in
+        HStack(spacing:10){
+            VStack(alignment:.leading,spacing:4){
+                Text(s.filter.rawValue).font(.caption).foregroundStyle(.secondary)
+                Text("\(s.list.count) 张").font(.headline)
+                Text("保留 \(s.count)").font(.caption).foregroundStyle(.secondary)
+            }.padding(.leading,14).fixedSize()
+            Divider().frame(height:54)
+            ScrollViewReader{ proxy in
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:7){
                     ForEach(s.list.indices,id:\.self){ i in
@@ -119,11 +69,14 @@ struct Strip:View {
                         Button {s.select(i)} label:{Thumb(url:u,pipe:s.pipe,selected:i==s.index,mark:s.marks[u]).id(u)}
                             .buttonStyle(.plain).id(i).help(u.lastPathComponent)
                     }
-                }.padding(.horizontal,12)
-            }.frame(height:114).background(base)
+                }.padding(.horizontal,4)
+            }.frame(height:78)
             .onChange(of:s.url){_ in proxy.scrollTo(s.index,anchor:.center)}
             .onAppear { if s.index>0 { DispatchQueue.main.async{proxy.scrollTo(s.index,anchor:.center)} } }
-        }
+            }
+        }.padding(.trailing,7).frame(height:88)
+        .background(LinearGradient(colors:[Color(red:0.12,green:0.17,blue:0.21),Color(red:0.09,green:0.18,blue:0.34)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:19))
+        .panel(19).padding(.horizontal,18).padding(.vertical,7)
     }
 }
 
@@ -151,11 +104,12 @@ struct Workbench:View {
             }
             option("X-Trans 加速（实验）   X",\.xtrans)
             option("捕获锐化   S",\.sharpen)
+            option("自动彩噪抑制",\.chroma)
             option("小波降噪（CPU）",\.noise)
             Divider()
             option("优先嵌入矩阵   C",\.embedded)
-            option("优先 Adobe Standard DCP   P",\.dcp).disabled(!s.opts.agx)
-            Button(s.opts.lock==0 ? "锁定 AgX 增益   L":"释放增益   L"){s.lockGain()}.disabled(!s.opts.agx)
+            option("优先 Adobe Standard DCP   P",\.dcp).disabled(!s.opts.demosaic)
+            Button(s.opts.lock==0 ? "锁定 AgX 增益   L":"释放增益   L"){s.lockGain()}.disabled(!s.opts.demosaic)
             Divider()
             option("预取相邻照片",\.prefetch)
             option("显示直方图",\.histogram)
@@ -169,46 +123,39 @@ struct Workbench:View {
         }label:{Image(systemName:"slider.horizontal.3").font(.system(size:16))}
         .menuStyle(.borderlessButton).fixedSize().help("显影与浏览设置")
     }
-    var welcome:some View {
-        VStack(spacing:17){
-            Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:94,height:94)
-            Text("RawLens").font(.system(size:34,weight:.semibold,design:.rounded))
-            Text("拖入照片或文件夹，开始选片").font(.title3).foregroundStyle(.secondary)
-            Button{ s.choose() } label:{Label("打开照片文件夹",systemImage:"folder").padding(.horizontal,13).padding(.vertical,4)}
-                .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black).controlSize(.large)
-            Text("CR3   ·   ARW   ·   NEF   ·   RAF   ·   DNG   ·   JPEG").font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
-            if !s.recent.isEmpty {
-                Divider().frame(width:300).padding(.top,8)
-                ForEach(s.recent,id:\.self){path in
-                    Button{ s.open(URL(fileURLWithPath:path)) }label:{
-                        HStack{Image(systemName:"clock");Text(URL(fileURLWithPath:path).lastPathComponent).lineLimit(1);Spacer();Image(systemName:"arrow.up.right")}
-                            .frame(width:280)
-                    }.buttonStyle(.plain).foregroundStyle(.secondary).help(path)
-                }
-                Button("清除最近记录"){s.forgetRecent()}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-            }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.085))
-    }
     var top:some View {
-        HStack(spacing:13){
+        HStack(spacing:9){
+            icon("返回首页","house",s.closeFolder)
             icon("打开照片或文件夹  ⌘O","folder",s.choose)
-            Text(s.folder?.lastPathComponent ?? "").lineLimit(1).truncationMode(.middle).font(.headline).help(s.folder?.path ?? "")
             Picker("",selection:Binding(get:{s.filter},set:{s.refilter($0)})){
                 ForEach(Filter.allCases,id:\.self){f in Text(f.rawValue).tag(f)}
-            }.labelsHidden().frame(width:113)
-            Spacer()
-            if s.raw {
-                Picker("",selection:Binding(get:{s.opts.agx},set:{b in s.change{$0.agx=b}})){
-                    Text("AgX").tag(true);Text("RawLens").tag(false)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:148).help("切换色调映射  T")
-            }
-            Divider().frame(height:20)
+            }.labelsHidden().frame(width:106)
+            Spacer(minLength:0)
+            VStack(spacing:3){
+                Text(s.url?.lastPathComponent ?? "没有照片").font(.headline).lineLimit(1).truncationMode(.middle)
+                let size=s.current?.rows.first(where:{$0.first=="大小"})?.last
+                Text(["\(s.list.isEmpty ? 0:s.index+1) / \(s.list.count)",s.url?.pathExtension.uppercased(),size].compactMap{$0}.joined(separator:"   ·   "))
+                    .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+            }.frame(maxWidth:.infinity).help(s.url?.path ?? "")
+            if s.raw && s.opts.demosaic {Text("AgX").font(.system(size:12,weight:.semibold)).foregroundStyle(.cyan)}
             icon("缩小  −","minus.magnifyingglass"){s.view.step(0.8)}
-            Button(s.zoom.map{String(format:"%.0f%%",$0*100)} ?? "适应"){s.view.setZoom(s.zoom==nil ? 1:nil)}.frame(width:59).help("实际像素 Z / 适应窗口 F")
+            Button{ s.view.setZoom(s.view.zoom==nil ? 1:nil) }label:{
+                ZoomReadout(viewport:s.view).frame(width:54,height:16).allowsHitTesting(false)
+                    .padding(4).panel(14).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("实际像素 Z / 适应窗口 F")
             icon("放大  +","plus.magnifyingglass"){s.view.step(1.25)}
+            icon("适应窗口  F","arrow.down.right.and.arrow.up.left"){s.view.setZoom(nil)}
+            Divider().frame(height:20)
             settings
             icon("照片信息  I","sidebar.right"){s.info.toggle()}.foregroundStyle(s.info ? accent:.primary)
-        }.padding(.horizontal,16).frame(height:47).background(base)
+        }.padding(.horizontal,15).frame(height:51).background(base)
+    }
+    func arrow(_ delta:Int)->some View{
+        Button{s.move(delta)}label:{
+            Image(systemName:delta<0 ? "chevron.left":"chevron.right").font(.system(size:15,weight:.semibold))
+                .frame(width:34,height:34).background(.black.opacity(0.48),in:Circle())
+                .overlay(Circle().stroke(.white.opacity(0.22))).contentShape(Circle())
+        }.buttonStyle(.plain).help(delta<0 ? "上一张":"下一张")
     }
     var actions:some View {
         HStack(spacing:11){
@@ -235,7 +182,13 @@ struct Workbench:View {
     }
     var stage:some View {
         ZStack{
-            Viewer(viewport:s.view,image:s.current?.image ?? s.quick)
+            Viewer(viewport:s.view,image:s.current?.image ?? s.quick,preview:s.current==nil)
+                .frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+            HStack{
+                if s.index>0 {arrow(-1)}
+                Spacer()
+                if s.index+1<s.list.count {arrow(1)}
+            }.padding(.horizontal,12)
             if s.url==nil {
                 VStack {Text("没有符合条件的照片");Button("显示全部"){s.refilter(.all)}}
             }else if let f=s.current {
@@ -247,19 +200,25 @@ struct Workbench:View {
                 }
             }else{
                 HStack{ProgressView().controlSize(.small);Text(s.quick==nil ? "正在读取…":"预览 · 正在解码全尺寸…")}
-                    .padding(10).background(.black.opacity(0.7),in:Capsule()).frame(maxHeight:.infinity,alignment:.bottom).padding()
+                    .padding(10).background(.black.opacity(0.7),in:Capsule()).frame(maxHeight:.infinity,alignment:.bottom).padding().allowsHitTesting(false)
             }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
     }
     var body:some View{
         ZStack{
-            if s.folder==nil {welcome}
+            if s.folder==nil {Home(s:s)}
             else {
                 VStack(spacing:0){
                     top
-                    HStack(spacing:0){stage;if s.info{Inspector(s:s)}}
-                    actions;Strip(s:s).id(s.folderVersion)
-                }
+                    HStack(spacing:0){
+                        VStack(spacing:0){
+                            stage
+                            if !s.info {actions}
+                            Strip(s:s).id(s.folderVersion)
+                        }
+                        if s.info{Inspector(s:s)}
+                    }
+                }.background(Color(white:0.043))
             }
             if !s.note.isEmpty{Text(s.note).padding(12).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
             if s.busy {Color.black.opacity(0.4);ProgressView("正在处理…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}

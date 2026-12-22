@@ -1,75 +1,203 @@
+// RawLens for macOS · Jingtian.W · GPL-3.0-only
 import SwiftUI
 import AppKit
+import QuartzCore
 
-final class Viewport: NSView {
-    var picture: CGImage? { didSet { needsDisplay=true } }
-    var zoom: CGFloat? = nil
-    var center = CGPoint(x:0.5,y:0.5)
-    var scale: CGFloat { window?.backingScaleFactor ?? 2 }
-    var factor: CGFloat {
-        if let zoom {return zoom / scale}
-        guard let picture else {return 1}
-        return min(bounds.width/CGFloat(picture.width),bounds.height/CGFloat(picture.height))
+// Zoom is in physical display pixels per image pixel. Keep all geometry
+// in view points except at this boundary, including on a second display.
+struct PhotoGeometry {
+    var size:CGSize
+    var image:CGSize
+    var backing:CGFloat
+    var fit:CGFloat {min(size.width/image.width,size.height/image.height)*backing}
+    func limit(_ requested:CGFloat?)->CGFloat? {
+        guard let value=requested, value.isFinite, value>fit+1e-7 else{return nil}
+        return min(value,max(16,fit*2))
     }
-    var region: CGRect {
-        guard let picture else {return .zero}
-        let w = CGFloat(picture.width)*factor, h = CGFloat(picture.height)*factor
-        func origin(_ length:CGFloat,_ size:CGFloat,_ c:CGFloat) -> CGFloat {
-            let x = length<size ? (size-length)/2 : min(0,max(size-length,size/2-c*length))
-            return (x*scale).rounded()/scale
+    func rect(_ zoom:CGFloat?,_ center:CGPoint)->CGRect {
+        let k=(limit(zoom) ?? fit)/backing
+        func origin(_ n:CGFloat,_ available:CGFloat,_ c:CGFloat)->CGFloat {
+            let x=n<=available ? (available-n)/2 : min(0,max(available-n,available/2-c*n))
+            return abs(k*backing-1)<1e-7 ? (x*backing).rounded()/backing : x
         }
-        return CGRect(x:origin(w,bounds.width,center.x),y:origin(h,bounds.height,center.y),width:w,height:h)
+        let w=image.width*k,h=image.height*k
+        return CGRect(x:origin(w,size.width,center.x),y:origin(h,size.height,center.y),width:w,height:h)
     }
-    override func draw(_ dirtyRect:NSRect) {
-        guard let cg = NSGraphicsContext.current?.cgContext else {return}
-        cg.setFillColor(CGColor(gray:0.055,alpha:1)); cg.fill(bounds)
-        if let picture {
-            cg.interpolationQuality = (zoom ?? 0) >= 1 ? .none : .high
-            cg.draw(picture,in:region)
+    func anchor(from old:CGRect,at point:CGPoint,to zoom:CGFloat?)->CGPoint{
+        guard zoom != nil,old.width>0,old.height>0 else{return CGPoint(x:0.5,y:0.5)}
+        let p=CGPoint(x:min(old.maxX,max(point.x,old.minX)),y:min(old.maxY,max(point.y,old.minY)))
+        let next=rect(zoom,.zero)
+        let c=CGPoint(x:(p.x-old.minX)/old.width+(size.width/2-p.x)/next.width,
+                      y:(p.y-old.minY)/old.height+(size.height/2-p.y)/next.height)
+        return constrained(zoom,c)
+    }
+    func constrained(_ zoom:CGFloat?,_ c:CGPoint)->CGPoint{
+        let r=rect(zoom,c)
+        return CGPoint(x:(size.width/2-r.minX)/r.width,y:(size.height/2-r.minY)/r.height)
+    }
+}
+
+final class Viewport:NSView {
+    private let photoLayer=CALayer()
+    private(set) var picture:CGImage?
+    private var preview=false
+    private var previewRatio:CGFloat?
+    private(set) var zoom:CGFloat?
+    private var center=CGPoint(x:0.5,y:0.5)
+    weak var readout:NSTextField? { didSet { updateLabel() } }
+    private var geometry:PhotoGeometry? {
+        guard let im=picture,bounds.width>0,bounds.height>0 else{return nil}
+        return PhotoGeometry(size:bounds.size,image:CGSize(width:im.width,height:im.height),backing:window?.backingScaleFactor ?? 2)
+    }
+    override init(frame:NSRect) {
+        super.init(frame:frame)
+        wantsLayer=true
+        if #available(macOS 14.0,*) { clipsToBounds=true }
+        layer?.masksToBounds=true
+        layer?.backgroundColor=CGColor(gray:0.043,alpha:1)
+        photoLayer.anchorPoint = .zero
+        photoLayer.minificationFilter = .trilinear
+        photoLayer.magnificationFilter = .linear
+        layer?.addSublayer(photoLayer)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("照片预览")
+    }
+    required init?(coder:NSCoder){fatalError()}
+    func show(_ image:CGImage?,preview:Bool=false){
+        guard picture !== image || self.preview != preview else{return}
+        picture=image;self.preview=preview
+        // A gesture on a thumbnail must keep its field of view when the
+        // full-resolution image arrives, even if the two pixel sizes differ.
+        if let ratio=previewRatio,let g=geometry {zoom=g.limit(g.fit*ratio)}
+        if !preview || image==nil {previewRatio=nil}
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        photoLayer.contents=image
+        if let image {photoLayer.bounds=CGRect(x:0,y:0,width:image.width,height:image.height)}
+        position()
+        CATransaction.commit()
+        window?.invalidateCursorRects(for:self)
+    }
+    override func layout(){super.layout();position()}
+    override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();position()}
+    override func viewDidMoveToWindow(){super.viewDidMoveToWindow();position()}
+    private func updateLabel(){
+        guard let readout else{return}
+        let text=geometry.map{String(format:"%.0f%%",($0.limit(zoom) ?? $0.fit)*100)} ?? "—"
+        if readout.stringValue != text {readout.stringValue=text}
+    }
+    // No draw(_:), re-decoding, or observable session updates during gestures.
+    private func position(){
+        guard let g=geometry else{updateLabel();return}
+        if !preview {
+            zoom=g.limit(zoom)
+            center=g.constrained(zoom,center)
+        }
+        let r=g.rect(zoom,center)
+        let k=r.width/g.image.width
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        layer?.masksToBounds=true
+        photoLayer.position=r.origin
+        photoLayer.setAffineTransform(CGAffineTransform(scaleX:k,y:k))
+        CATransaction.commit()
+        updateLabel()
+    }
+    func setZoom(_ value:CGFloat?,at point:CGPoint?=nil){
+        guard let g=geometry else {zoom=value;center=CGPoint(x:0.5,y:0.5);return}
+        previewRatio=nil
+        let old=g.rect(zoom,center)
+        zoom=g.limit(value)
+        center=g.anchor(from:old,at:point ?? CGPoint(x:bounds.midX,y:bounds.midY),to:zoom)
+        position()
+    }
+    func step(_ mult:CGFloat,at point:CGPoint?=nil){
+        guard let g=geometry,mult.isFinite,mult>0 else{return}
+        let next=(g.limit(zoom) ?? g.fit)*mult
+        if zoom==nil && next<=g.fit {return}
+        setZoom(next,at:point)
+        if preview {previewRatio=zoom.map{$0/g.fit}}
+    }
+    private static func lens(_ out:Bool)->NSCursor {
+        if #available(macOS 15.0,*) {return out ? .zoomOut : .zoomIn}
+        let img=NSImage(size:NSSize(width:26,height:26),flipped:false){ _ in
+            let path=NSBezierPath(ovalIn:NSRect(x:3,y:7,width:16,height:16))
+            path.move(to:NSPoint(x:17,y:9));path.line(to:NSPoint(x:24,y:2))
+            path.move(to:NSPoint(x:7,y:15));path.line(to:NSPoint(x:15,y:15))
+            if !out{path.move(to:NSPoint(x:11,y:11));path.line(to:NSPoint(x:11,y:19))}
+            NSColor.white.setStroke();path.lineWidth=4;path.stroke();NSColor.black.setStroke();path.lineWidth=2;path.stroke()
+            return true
+        }
+        return NSCursor(image:img,hotSpot:NSPoint(x:11,y:11))
+    }
+    private static let plus=lens(false),minus=lens(true)
+    private var cursor:NSCursor{NSEvent.modifierFlags.contains(.option) ? Self.minus:Self.plus}
+    override func resetCursorRects(){
+        super.resetCursorRects()
+        if picture != nil {addCursorRect(visibleRect,cursor:cursor)}
+    }
+    private var tracking:NSTrackingArea?
+    override func updateTrackingAreas(){
+        super.updateTrackingAreas()
+        if let tracking{removeTrackingArea(tracking)}
+        let t=NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeInKeyWindow,.cursorUpdate,.mouseEnteredAndExited,.mouseMoved],owner:self)
+        addTrackingArea(t);tracking=t
+    }
+    override func cursorUpdate(with event:NSEvent){if picture != nil {cursor.set()}}
+    override func mouseEntered(with event:NSEvent){if picture != nil {cursor.set()}}
+    override func mouseMoved(with event:NSEvent){if picture != nil && NSCursor.current != cursor {cursor.set()}}
+    override func mouseExited(with event:NSEvent){NSCursor.arrow.set()}
+    func modifierChanged(){
+        if let win=window, picture != nil,visibleRect.contains(convert(win.mouseLocationOutsideOfEventStream,from:nil)){
+            win.invalidateCursorRects(for:self);cursor.set()
         }
     }
-    override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();needsDisplay=true}
-    func setZoom(_ value:CGFloat?, at point:CGPoint?=nil) {
-        let rect=region
-        let p=point ?? CGPoint(x:bounds.midX,y:bounds.midY)
-        zoom=value.map { max(0.015625,min($0,16)) }
-        if zoom == nil { center=CGPoint(x:0.5,y:0.5) }
-        else if rect.width>0 && rect.height>0 {
-            center=CGPoint(x:(p.x-rect.minX)/rect.width+(bounds.midX-p.x)/region.width,
-                           y:(p.y-rect.minY)/rect.height+(bounds.midY-p.y)/region.height)
-            constrain()
-        }
-        needsDisplay=true
-        changed?(zoom)
-    }
-    var changed:((CGFloat?)->Void)?
-    func constrain() {
-        let r=region
-        if r.width>0 && r.height>0 {
-            center = CGPoint(x:(bounds.midX-r.minX)/r.width,y:(bounds.midY-r.minY)/r.height)
-        }
-    }
-    func step(_ mult:CGFloat,at point:CGPoint?=nil){setZoom(factor*scale*mult,at:point)}
+    private var start=CGPoint.zero,previous=CGPoint.zero,dragged=false,wasFit=true
+    private func local(_ event:NSEvent)->CGPoint{convert(event.locationInWindow,from:nil)}
     override func mouseDown(with event:NSEvent){
-        if event.clickCount==2 { setZoom(zoom==nil ? 1 : nil,at:convert(event.locationInWindow,from:nil)) }
-        else if zoom != nil {NSCursor.closedHand.set()}
+        start=local(event);previous=start;dragged=false
+        if event.clickCount==1 {wasFit=zoom==nil}
     }
-    override func mouseUp(with event:NSEvent){ NSCursor.arrow.set() }
+    override func mouseUp(with event:NSEvent){
+        let p=local(event)
+        defer{if bounds.contains(p){cursor.set()}else{NSCursor.arrow.set()}}
+        guard !dragged,bounds.contains(p),let g=geometry else{return}
+        if event.modifierFlags.contains(.option){step(0.5,at:p)}
+        else if event.clickCount==2{setZoom(wasFit ? (g.fit>=1 ? g.fit*2 : 1) : nil,at:start)}
+        else {step(2,at:p)}
+    }
+    override func rightMouseDown(with event:NSEvent){Self.minus.set();step(0.5,at:local(event))}
+    override func rightMouseUp(with event:NSEvent){cursor.set()}
     override func mouseDragged(with event:NSEvent){
-        let r=region
-        guard zoom != nil,r.width>0,r.height>0 else {return}
-        center.x -= event.deltaX/r.width;center.y += event.deltaY/r.height
-        constrain();needsDisplay=true
+        let p=local(event)
+        if !dragged && hypot(p.x-start.x,p.y-start.y)<3{return}
+        dragged=true
+        guard let g=geometry,zoom != nil else{return}
+        NSCursor.closedHand.set()
+        let r=g.rect(zoom,center)
+        center.x-=(p.x-previous.x)/r.width;center.y-=(p.y-previous.y)/r.height
+        previous=p;position()
     }
-    override func magnify(with event:NSEvent){step(1+event.magnification,at:convert(event.locationInWindow,from:nil))}
+    override func magnify(with event:NSEvent){step(max(0.05,1+event.magnification),at:local(event))}
+    override func smartMagnify(with event:NSEvent){setZoom(zoom==nil ? 1:nil,at:local(event))}
     override func scrollWheel(with event:NSEvent){
-        let delta=event.scrollingDeltaY*(event.hasPreciseScrollingDeltas ? 0.009 : 0.14)
-        step(exp(max(-0.8,min(0.8,delta))),at:convert(event.locationInWindow,from:nil))
+        guard event.scrollingDeltaY != 0 else{return}
+        let delta=event.scrollingDeltaY*(event.hasPreciseScrollingDeltas ? 0.006 : 0.14)
+        step(exp(max(-0.6,min(0.6,delta))),at:local(event))
     }
+}
+struct ZoomReadout:NSViewRepresentable {
+    let viewport:Viewport
+    func makeNSView(context:Context)->NSTextField{
+        let v=NSTextField(labelWithString:"—")
+        v.alignment = .center;v.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
+        v.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        viewport.readout=v;return v
+    }
+    func updateNSView(_ v:NSTextField,context:Context){}
 }
 struct Viewer:NSViewRepresentable {
     let viewport:Viewport
     let image:CGImage?
-    func makeNSView(context:Context)->Viewport { viewport.wantsLayer=true;viewport.layerContentsRedrawPolicy = .duringViewResize;return viewport }
-    func updateNSView(_ v:Viewport,context:Context){if v.picture !== image {v.picture=image}}
+    let preview:Bool
+    func makeNSView(context:Context)->Viewport { viewport }
+    func updateNSView(_ v:Viewport,context:Context){v.show(image,preview:preview)}
 }

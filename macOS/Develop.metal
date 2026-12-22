@@ -8,7 +8,7 @@ struct Frame {
     uint nh,ns,sharp,xt;
     uint phases[36];
     float white,clipValue; uint fixedWhite;float floorG;
-    uint pitch,left,top,reserved;
+    uint pitch,left,top,chromaISO;
 };
 uint chan(constant Frame& f,int2 p){
     uint k=f.xt ? uint(p.y%6)*6+uint(p.x%6) : (p.y&1)*2+(p.x&1);
@@ -29,9 +29,9 @@ float cfa(constant Frame& f, device const ushort* sensor,int2 p,float norm){
     return saturate(signalAt(f,sensor,p)*f.wb[chan(f,p)]*norm);
 }
 kernel void greenRAW(constant Frame& f [[buffer(0)]],device const ushort* sensor [[buffer(1)]],
-        device half2* target [[buffer(2)]], device const uint* hist [[buffer(3)]],uint2 pos [[thread_position_in_grid]]){
+        device ushort2* target [[buffer(2)]], device const uint* hist [[buffer(3)]],uint2 pos [[thread_position_in_grid]]){
     int2 p=int2(pos);
-    float m=hist[0];
+    float m=f.fixedWhite?f.white:float(hist[0]);
     float norm=1/(f.fixedWhite==0 && m>f.white*.75 && m<f.white?m:f.white);
     float v=cfa(f,sensor,p,norm),g=v;
     if((chan(f,p)&1)==0){
@@ -84,7 +84,7 @@ kernel void greenRAW(constant Frame& f [[buffer(0)]],device const ushort* sensor
         }
     }
 
-    target[p.y*f.w+p.x]=half2(v,g);
+    target[p.y*f.w+p.x]=ushort2(round(saturate(float2(v,g))*65535.f));
 }
 float3 matmul(float3x3 m,float3 v){return v*m;}
 float3 hsv(float3 a){
@@ -97,10 +97,10 @@ float3 rgb(float3 c){
     return c.z*mix(float3(1.0),saturate(abs(fract(c.x+float3(0,2./3.,1./3.))*6-3)-1),c.y);
 }
 
-kernel void developRAW(constant Frame& f [[buffer(0)]],device const half2* plane [[buffer(1)]],
-        device half4* target [[buffer(2)]],device atomic_uint* hist [[buffer(3)]],uint2 pos [[thread_position_in_grid]]){
+kernel void developRAW(constant Frame& f [[buffer(0)]],device const ushort2* plane [[buffer(1)]],
+        device ushort4* target [[buffer(2)]],device atomic_uint* hist [[buffer(3)]],uint2 pos [[thread_position_in_grid]]){
     int2 p=int2(pos);
-    float2 vg=float2(plane[p.y*f.w+p.x]);
+    float2 vg=float2(plane[p.y*f.w+p.x])*(1.f/65535.f);
     float2 sum=0,weights=0;
     uint own=chan(f,p);
     int radius=f.xt?3:1;
@@ -109,7 +109,7 @@ kernel void developRAW(constant Frame& f [[buffer(0)]],device const half2* plane
         if(any(q<0)||any(q>=int2(f.w,f.h)))continue;
         uint color=chan(f,q);
         if(color==own||(color&1))continue;
-        float2 t=float2(plane[q.y*f.w+q.x]);
+        float2 t=float2(plane[q.y*f.w+q.x])*(1.f/65535.f);
         float range=f.xt?.002441:max(.002441,f.floorG*(1+52.43*vg.y));
         float a=1/((x*x+y*y)*(range+abs(t.y-vg.y)));
         float2 wt=color==0?float2(a,0):float2(0,a);
@@ -125,7 +125,7 @@ kernel void developRAW(constant Frame& f [[buffer(0)]],device const half2* plane
     }
     c=saturate(float3(dot(c,f.r0.xyz),dot(c,f.r1.xyz),dot(c,f.r2.xyz)));
 
-    target[p.y*f.w+p.x]=half4(half3(c),1);
+    target[p.y*f.w+p.x]=ushort4(ushort3(round(c*65535.f)),65535);
     if(f.tone && ((pos.x|pos.y)&3)==0){
         uint3 t=uint3(round(c*65535));
         atomic_fetch_add_explicit(hist+((t.x*17216u+t.y*44433u+t.z*3887u)>>24),1,memory_order_relaxed);
@@ -149,21 +149,55 @@ float3 agx(float3 c, device const float* curve){
     return saturate(l+k*(a-l));
 }
 
-kernel void displayRAW(constant Frame& f [[buffer(0)]],device const half4* plane [[buffer(1)]],
+// Gather chroma in linear Rec.2020 before applying the AgX curve.
+// Use the existing plane, with no intermediate full-frame allocation.
+constant int2 offsets[12]={
+    int2(-1,0),int2(1,0),int2(0,-1),int2(0,1),
+    int2(-1,-1),int2(1,-1),int2(-1,1),int2(1,1),
+    int2(-2,0),int2(2,0),int2(0,-2),int2(0,2)
+};
+float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c){
+    const float3 coeff=float3(.2627f,.6780f,.0593f);
+    float y=dot(c,coeff);
+    float strength=saturate(sqrt(float(f.chromaISO)/6400.f));
+    float shadow=1.f-smoothstep(.01f,.24f,y);
+    float sigma=(.011f+.079f*strength)*sqrt(y+.012f);
+    float inv=1.f/(sigma*sigma);
+    float3 delta=0;
+    float mass=1;
+    int taps=f.chromaISO<400 && y>.1f?8:12;
+    for(int j=0;j<taps;j++){
+        int2 q=clamp(p+offsets[j],int2(0),int2(f.w-1,f.h-1));
+        float3 d=float3(plane[q.y*f.w+q.x].rgb)*(1.f/65535.f)-c;
+        float dy=dot(d,coeff);
+        float3 dc=d-dy;
+        float r=1.f+inv*(dy*dy+.12f*dot(dc,dc));
+        float wt=(j<4?1.f:(j<8?.8f:.62f))/(r*r);
+        delta+=wt*dc;mass+=wt;
+    }
+    delta*=min(1.f,.28f+.60f*strength+.27f*shadow)/mass;
+    // Reduce the correction uniformly if it would clip any channel.
+    float3 room=select(c,1.f-c,delta>0.f);
+    float3 ratio=room/max(abs(delta),1.e-9f);
+    ratio=select(ratio,float3(1.f),abs(delta)<1.e-9f);
+    return c+delta*min(1.f,min(ratio.r,min(ratio.g,ratio.b)));
+}
+
+kernel void displayRAW(constant Frame& f [[buffer(0)]],device const ushort4* plane [[buffer(1)]],
         device uchar4* target [[buffer(2)]], device const float* curve [[buffer(4)]],
         device const ushort* encode [[buffer(5)]],uint2 pos [[thread_position_in_grid]]){
     uint2 p=(f.flip&4)?pos.yx:pos;
     if(p.x>=f.w||p.y>=f.h)return;
     if(f.flip&1)p.x=f.w-1-p.x;
     if(f.flip&2)p.y=f.h-1-p.y;
-    float3 c=float3(plane[p.y*f.w+p.x].rgb);
+    float3 c=float3(plane[p.y*f.w+p.x].rgb)*(1.f/65535.f);
+    if(f.chromaISO)c=cleanChroma(f,plane,int2(p),c);
     if(f.tone)c=agx(c,curve);
     uint3 i=(uint3)round(saturate(c)*65535);
     uint3 e=uint3(encode[i.x],encode[i.y],encode[i.z]);
     uint t=pos.x*0x9e3779b9u+pos.y*0x85ebca6bu;
     t=(t^(t>>16))*0x7feb352du;t=(t^(t>>15))*0x846ca68bu;t^=t>>16;
-    uint3 a=uint3(t,t>>10,t>>20);
-    float3 noise=(float3(a&31)-float3((a>>5)&31))/64.;
+    float noise=(float(t&31)-float((t>>5)&31))/64.f;
 
     target[pos.y*((f.flip&4)?f.h:f.w)+pos.x]=uchar4(uchar3(clamp(floor(float3(e)/64.+noise),0.f,255.f)),255);
 }

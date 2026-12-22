@@ -93,7 +93,8 @@ bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) try {
         [enc endEncoding];
     };
     auto complete=[&](){[cmd commit];[cmd waitUntilCompleted];return cmd.status==MTLCommandBufferStatusCompleted;};
-    run(0,sensor,nil);run(1,sensor,green);run(2,green,linear);
+    if(!p.fixedWhite)run(0,sensor,nil);
+    run(1,sensor,green);run(2,green,linear);
     if(!complete()||opt.cancelled())return false;
     sensor=nil;green=nil;
     auto mid=std::chrono::steady_clock::now();

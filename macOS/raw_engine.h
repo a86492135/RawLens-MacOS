@@ -7,6 +7,7 @@
 struct DecodeOptions {
     bool demosaic = true;
     int quality = 11;
+    bool chroma = true;
     bool noiseReduction = false;
     int nrThreshold = 100;
     bool sharpen = true;

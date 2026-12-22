@@ -11,7 +11,6 @@ final class Session:ObservableObject {
     @Published var index=0
     @Published var current:Photo?
     @Published var quick:CGImage?
-    @Published var zoom:CGFloat?
     @Published var filter=Filter.all
     @Published var info=true; @Published var busy=false
     @Published var count=0
@@ -26,7 +25,6 @@ final class Session:ObservableObject {
     var mark:Mark {url.map{marks[$0]} ?? Mark()}
     var raw:Bool {all.first?.isRAW ?? true}
     var showWindow:(()->Void)?
-    init(){view.changed = { [weak self] scale in self?.zoom=scale }}
     func alert(_ title:String,_ text:String){
         let a=NSAlert();a.messageText=title;a.informativeText=text;a.addButton(withTitle:"好");a.runModal()
     }
@@ -41,15 +39,16 @@ final class Session:ObservableObject {
     }
     func closeFolder(){
         guard !busy else{return}
-        token+=1;pipe.clear();view.picture=nil;view.setZoom(nil);current=nil;quick=nil
+        token+=1;pipe.clear();view.show(nil);view.setZoom(nil);current=nil;quick=nil
         folder=nil;list=[];all=[];count=0;index=0;opts.lock=0
     }
-    func choose(){
+    func choose(){choose(at:folder)}
+    func choose(at location:URL?){
         guard !busy else{return}
         let p=NSOpenPanel()
         p.canChooseDirectories=true;p.canChooseFiles=true;p.allowsMultipleSelection=false
         p.prompt="打开";p.message="选择一个照片文件夹，或选中一张照片以浏览同目录的同类文件。"
-        p.directoryURL=folder
+        p.directoryURL=location
         if p.runModal() == .OK,let u=p.url { open(u) }
     }
     func open(_ item:URL) {
@@ -142,7 +141,7 @@ final class Session:ObservableObject {
     }
     func change(_ modify:(inout Options)->Void){
         var o=opts;modify(&o)
-        if !o.agx || !o.demosaic {o.lock=0}
+        if !o.demosaic {o.lock=0}
         var decodedWith=opts
         decodedWith.histogram=o.histogram
         decodedWith.prefetch=o.prefetch
@@ -237,7 +236,6 @@ final class Session:ObservableObject {
             case "-":view.step(0.8)
             case "s","n":change{$0.sharpen.toggle()}
             case "d":change{$0.demosaic.toggle()}
-            case "t":change{$0.agx.toggle()}
             case "l":lockGain()
             case "c":change{$0.embedded.toggle()}
             case "x":change{$0.xtrans.toggle()}

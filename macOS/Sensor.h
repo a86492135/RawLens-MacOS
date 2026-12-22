@@ -21,6 +21,7 @@ bool prepare(LibRaw& raw,const DecodeOptions&opt,Params&p){
     p.w=s.width;p.h=s.height;p.flip=s.flip&7;p.tone=opt.tone;
     p.sharp=opt.sharpen?ClampI(opt.sharpenAmount,0,150):0;
     float iso=d.other.iso_speed;
+    p.crop[3]=opt.chroma ? UINT(std::min(12800.f,std::max(100.f,iso))) : 0;
     p.sharp|=UINT(SharpenThreshold(iso))<<8;
     p.floorG=iso>=400.f?std::min(1050.f,5.f*std::sqrt(iso))/65535.f:0.f;
     p.xt=i.filters==9;

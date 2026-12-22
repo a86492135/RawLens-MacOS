@@ -773,9 +773,10 @@ static inline void MapDisplayPixel(int r, int g, int b, uint64_t h, bool agx,
 // 在半分辨率、近似感知（sqrt）空间做亮度引导双边滤波，专门压掉高感下成片的
 // 彩色脏点/色度噪声；亮度纹理（羽毛、文字、织物）不会被磨平。
 static void CleanChromaHalf(ushort (*src)[4], int w, int h, int colors, float iso) {
-    if (colors < 3 || iso < 800.0f || w < 16 || h < 16) return;
+    if (colors < 3 || w < 16 || h < 16) return;
     const bool strong = iso > 3200.0f;
-    const int R = strong ? 6 : 4;
+    const int R = strong ? 6 : (iso>=800 ? 4 : 2);
+    const float blend=std::min(1.f,.28f+.72f*std::sqrt(std::max(0.f,iso)/3200.f));
     const float ss = strong ? 3.2f : 2.4f;
     const float sy = strong ? 8.0f : 6.0f;
     const float sc = strong ? 14.0f : 10.0f;
@@ -898,9 +899,13 @@ static void CleanChromaHalf(ushort (*src)[4], int w, int h, int colors, float is
                 const float gg = std::sqrt((float)row[x][1] * inv65535) * 255.0f;
                 const float bb = std::sqrt((float)row[x][2] * inv65535) * 255.0f;
                 const float yy = 0.299f * rr + 0.587f * gg + 0.114f * bb;
-                const float r = yy + 1.402f * (cr - 128.0f);
-                const float g = yy - 0.344136f * (cb - 128.0f) - 0.714136f * (cr - 128.0f);
-                const float b = yy + 1.772f * (cb - 128.0f);
+                // Limit bleeding across small, highly saturated details.
+                const float dr=yy+1.402f*(cr-128.f)-rr;
+                const float db=yy+1.772f*(cb-128.f)-bb;
+                const float dg=-(.299f*dr+.114f*db)/.587f;
+                const float err=(dr*dr+dg*dg+db*db)/(12.f*sc*sc);
+                const float a=std::min(1.f,blend+.3f*std::max(0.f,1.f-yy/120.f))/(1.f+err*err);
+                const float r=rr+a*dr,g=gg+a*dg,b=bb+a*db;
                 auto toLinear = [&](float v) {
                     v = ClampF(v * inv255, 0.0f, 1.0f);
                     return (ushort)ClampI((int)(v * v * 65535.0f + 0.5f), 0, 65535);
@@ -1022,7 +1027,7 @@ static void DebugAgxScene(const ushort (*src)[4], int w, int h, int colors,
                  (unsigned long long)overAgx);
 }
 
-static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked,const profile::Correction &map,
+static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked, bool chroma,const profile::Correction &map,
                                std::shared_ptr<ImageData> &img, std::wstring &err) {
     const auto &S = raw.imgdata.sizes;
     ushort(*src)[4] = raw.imgdata.image;
@@ -1046,7 +1051,7 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
     img->w = ow;
     img->h = oh;
 
-    CleanChromaHalf(src, sw, sh, colors, raw.imgdata.other.iso_speed);
+    if(chroma) CleanChromaHalf(src, sw, sh, colors, raw.imgdata.other.iso_speed);
     if(!map.table.empty() && colors==3){
         parallelRows(0,sh,[&](int first,int end,int){
             for (int y = first; y < end;y++)for(int x=0;x<sw;x++){
@@ -1570,7 +1575,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
 
     // 首选：直接在 16-bit 线性数据上做显示映射，省掉一次全图拷贝，
     // 并用百分位白点 + 柔性高光肩部避免溢出。
-    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, correction, img, err)) {
+    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, correction, img, err)) {
         double t4 = NowMs();
         ExtractExif(*raw, path, img->exif);
         img->exif.width = img->w;

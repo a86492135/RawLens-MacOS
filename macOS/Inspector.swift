@@ -1,0 +1,156 @@
+import SwiftUI
+
+extension View {
+    func panel(_ r:CGFloat=15)->some View{
+        self.background(LinearGradient(colors:[.white.opacity(0.098),.white.opacity(0.038)],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:r,style:.continuous))
+            .overlay(RoundedRectangle(cornerRadius:r,style:.continuous).stroke(.white.opacity(0.14),lineWidth:0.8))
+    }
+}
+struct Histogram:View,Equatable {
+    let bins:[UInt32]
+    let raw:Bool
+    var body:some View {
+        VStack(spacing:6){
+            Canvas {ctx,size in
+                guard bins.count==1024 else{return}
+                let peak=max(1.0,Double(bins.prefix(768).sorted()[761]))
+                for i in 1...3 {
+                    let x=size.width*Double(i)/4
+                    ctx.fill(Path(CGRect(x:x,y:0,width:0.6,height:size.height)),with:.color(.white.opacity(0.10)))
+                }
+                ctx.blendMode = .plusLighter
+                for (i,color) in [Color.red,.green,.blue,.white].enumerated(){
+                    var line=Path()
+                    for j in 0..<256 {
+                        let point=CGPoint(x:size.width*Double(j)/255,y:size.height*(1-min(1,sqrt(Double(bins[i*256+j])/peak))))
+                        if j==0{line.move(to:point)}else{line.addLine(to:point)}
+                    }
+                    if i==3 {ctx.stroke(line,with:.color(.white.opacity(0.86)),lineWidth:1)}
+                    else{
+                        line.addLine(to:CGPoint(x:size.width,y:size.height));line.addLine(to:CGPoint(x:0,y:size.height));line.closeSubpath()
+                        ctx.fill(line,with:.color(color.opacity(0.46)))
+                    }
+                }
+            }.frame(height:98).clipped()
+            HStack(spacing:4){
+                ForEach([Color.red,.green,.blue],id:\.self){c in Circle().fill(c).frame(width:5,height:5)}
+                Text("RGB + 亮度");Spacer();Text(raw ? "全尺寸":"采样")
+            }.font(.system(size:11)).foregroundStyle(.secondary)
+        }.padding(10).panel()
+    }
+}
+struct Inspector:View {
+    @ObservedObject var s:Session
+    func badge(_ text:String,_ color:Color)->some View {
+        Text(text).lineLimit(1).font(.system(size:10,weight:.medium)).padding(.horizontal,6).padding(.vertical,3)
+            .foregroundStyle(color).background(color.opacity(0.12),in:Capsule()).help(text)
+    }
+    func value(_ key:String,_ symbol:String,_ data:[String:String])->some View {
+        HStack(spacing:9){
+            Image(systemName:symbol).frame(width:19).font(.system(size:16)).foregroundStyle(Color(red:0.75,green:0.84,blue:1))
+            VStack(alignment:.leading,spacing:3){
+                Text(key).font(.system(size:11)).foregroundStyle(.secondary)
+                Text(data[key] ?? "—").font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.74)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,11).frame(height:49)
+    }
+    func section(_ text:String)->some View{
+        Text(text).font(.system(size:12,weight:.medium)).foregroundStyle(.secondary).padding(.top,4)
+    }
+    func row(_ label:String,_ text:String)->some View{
+        HStack(alignment:.firstTextBaseline,spacing:8){
+            Text(label).foregroundStyle(.secondary).fixedSize()
+            Spacer(minLength:0)
+            Text(text).multilineTextAlignment(.trailing).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+        }.font(.system(size:12)).padding(.vertical,8)
+    }
+    @ViewBuilder func info(_ f:Photo,_ image:CGImage)->some View {
+        let data=Dictionary(f.rows.filter{$0.count==2}.map{($0[0],$0[1])},uniquingKeysWith:{a,_ in a})
+        let skip=["格式","大小","压缩","位深","焦距","光圈","快门","ISO","解包","显影","转换"]
+        let extra=f.rows.filter{$0.count==2 && !skip.contains($0[0])}
+        let gpu=f.engine.hasPrefix("Metal")
+        HStack(spacing:4){
+            badge(data["格式"] ?? s.url?.pathExtension.uppercased() ?? "图像",.cyan)
+            if let comp=data["压缩"] {badge(comp,.yellow)}
+            badge(gpu ? "GPU":(s.raw ? "CPU":"ImageIO"),.mint)
+            if let bits=data["位深"]{badge(bits,.white)}
+            if let size=data["大小"]{badge(size,.white)}
+        }.minimumScaleFactor(0.78)
+        if s.opts.histogram {Histogram(bins:f.hist,raw:s.raw).equatable()}
+        section("曝光")
+        VStack(spacing:0){
+            HStack(spacing:0){value("焦距","scope",data);Divider().frame(height:32);value("光圈","camera.aperture",data)}
+            Divider().padding(.horizontal,11)
+            HStack(spacing:0){value("快门","stopwatch",data);Divider().frame(height:32);value("ISO","cellularbars",data)}
+        }.padding(.vertical,2).panel()
+        section("拍摄参数")
+        VStack(spacing:0){
+            HStack{
+                Text(f.engine).font(.system(size:12,weight:.medium)).foregroundStyle(.mint)
+                Spacer()
+                Text(String(format:"%.0f ms",f.ms)).font(.system(size:12)).monospacedDigit()
+            }.padding(.vertical,10)
+            if f.gain>0{
+                Divider()
+                Button{ s.lockGain() }label:{
+                    HStack{
+                        Label("AgX 增益",systemImage:s.opts.lock==0 ? "lock.open":"lock.fill")
+                        Spacer()
+                        Text(String(format:"%.3f×",f.gain)).monospacedDigit()
+                        Text(s.opts.lock==0 ? "自动":"锁定").foregroundStyle(.secondary)
+                    }.font(.system(size:12)).padding(.vertical,8).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("锁定或释放增益  L")
+            }
+            Divider()
+            row("输出尺寸",String(format:"%d × %d  (%.1f MP)",image.width,image.height,Double(image.width*image.height)/1e6))
+            ForEach(Array(extra.enumerated()),id:\.offset){_,pair in Divider();row(pair[0],pair[1])}
+            if s.raw{
+                ForEach(["压缩","位深","解包","显影","转换"],id:\.self){k in
+                    if let v=data[k]{Divider();row(k,v)}
+                }
+            }
+        }.padding(.horizontal,12).panel()
+    }
+    var body:some View{
+        VStack(spacing:0){
+            ScrollView {
+                VStack(alignment:.leading,spacing:9){
+                    Text(s.url?.lastPathComponent ?? "照片信息").font(.system(size:15,weight:.semibold)).lineLimit(2).textSelection(.enabled)
+                    if let f=s.current,let image=f.image{info(f,image)}
+                    else if s.url != nil && s.current==nil {Text("正在读取拍摄信息…").foregroundStyle(.secondary)}
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(14)
+            }
+            Divider()
+            VStack(spacing:10){
+                HStack(spacing:4){
+                    Text("评分").font(.system(size:12)).foregroundStyle(.secondary)
+                    ForEach(1...5,id:\.self){i in
+                        Button{ s.edit(i) } label:{
+                            Image(systemName:i<=s.mark.stars ? "star.fill":"star")
+                                .foregroundStyle(i<=s.mark.stars ? Color.yellow:Color.secondary)
+                                .frame(width:23,height:22).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("\(i) 星")
+                    }
+                    Spacer()
+                    Button(action:s.copyKept){Image(systemName:"square.and.arrow.up")}.disabled(s.count==0).help("复制已保留的原片  ⌘E")
+                    Button(action:s.reveal){Image(systemName:"folder")}.help("在访达中显示  ⌘R")
+                }.buttonStyle(.plain)
+                Button{ s.trash(bulk:true) }label:{
+                    Text("清理未保留的照片（\(s.all.count-s.count) 张）…").font(.system(size:12)).foregroundStyle(.red.opacity(0.93))
+                        .frame(maxWidth:.infinity).frame(height:30).panel(16)
+                }.disabled(s.filter != .all || s.count==s.all.count || s.marks.failure != nil)
+                HStack(spacing:8){
+                    Button{ s.edit() }label:{
+                        Label(s.mark.keep ? "已保留":"保留图片  "+s.opts.key.uppercased(),systemImage:s.mark.keep ? "checkmark.circle.fill":"checkmark.circle")
+                            .frame(maxWidth:.infinity).frame(height:34).background(s.mark.keep ? Color.teal:accent,in:Capsule())
+                    }
+                    Button{ s.trash(bulk:false) }label:{
+                        Text("删除图片  ⌫").frame(maxWidth:.infinity).frame(height:34).panel(17)
+                    }.foregroundStyle(.red)
+                }.font(.system(size:12,weight:.semibold))
+            }.buttonStyle(.plain).padding(13).background(.black.opacity(0.23)).disabled(s.url==nil)
+        }.frame(width:312)
+        .background(LinearGradient(colors:[Color(red:0.114,green:0.154,blue:0.224),Color(red:0.069,green:0.085,blue:0.116)],startPoint:.top,endPoint:.bottom))
+        .overlay(alignment:.leading){Divider()}
+    }
+}

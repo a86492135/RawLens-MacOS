@@ -1,4 +1,4 @@
-# RawLens for macOS 2.0.6
+# RawLens for macOS 2.0.7
 
 macOS 版开发 **Jingtian.W**
 
@@ -18,9 +18,15 @@ bash macOS/Tests/run.sh
 ## 实现与范围
 
 - SwiftUI、AppKit 负责窗口、拖放、快捷键、视口和胶片条，ImageIO 处理常规图片和嵌入式缩略图。Photos.swift 实现限量缓存、预取和独立标记存储，Session.swift 负责目录选择、筛选、复制及系统废纸篓交互。
-- raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX 与 RawLens 曲线、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
+- raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
 - 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。其他机身、压缩变体及 CR3、NEF、RAF 尚未做完整回归。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+
+## 2.0.7 缩放与彩噪回归
+
+- Viewer.swift 使用裁剪的 Core Animation 图层。滚轮、捏合和拖动只更新照片的变换及倍率读数。Geometry.swift 检查横竖图、不同屏幕倍率、缩放中心和 30,000 组边界条件。
+- Metal 在线性数据上按感光度、亮度差和色差调整邻域权重，保留亮度分量，之后再应用 AgX。白点固定时跳过最大值扫描。GPU 中间缓冲为 16 位无符号定点，最终窗口显示仍为 8 位 sRGB。CPU 在半分辨率上滤波并按局部色差限制混合。
+- 固定随机种子的合成 DNG，锁定 2× 增益并关闭锐化。在 M1 Max 上，CPU 输出暗部的色差波动（R−G 和 B−G 方差之和的平方根）由 4.300 降至 2.663，边缘两侧平均亮度差由 130.103 变为 130.077。该数值仅针对这张测试图和 CPU 路径，不能代表所有机型和实际场景。
 
 ## 2.0.6 性能验证
 

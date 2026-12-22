@@ -11,7 +11,7 @@ class Delegate:NSObject,NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification:Notification){
         let w=NSWindow(contentRect:NSRect(x:0,y:0,width:1220,height:780),styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window=w
-        w.title="RawLens";w.titlebarAppearsTransparent=true
+        w.title="RawLens";w.titlebarAppearsTransparent=true;w.titleVisibility = .hidden;w.titlebarSeparatorStyle = .none
         w.styleMask.remove(.fullSizeContentView)
         w.appearance=NSAppearance(named:.darkAqua)
         w.backgroundColor=NSColor(white:0.113,alpha:1)
@@ -30,8 +30,9 @@ class Delegate:NSObject,NSApplicationDelegate {
             if w.title != title {w.title=title}
         }
         menus()
-        monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){ [weak self] e in
+        monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.flagsChanged]){ [weak self] e in
             guard let self,e.window==self.window,self.window.isKeyWindow,self.window.attachedSheet==nil,NSApp.modalWindow==nil else{return e}
+            if e.type == .flagsChanged {self.s.view.modifierChanged();return e}
             return self.s.handle(e) ? nil:e
         }
         show()
@@ -96,7 +97,7 @@ class Delegate:NSObject,NSApplicationDelegate {
     @objc func toggle(){s.info.toggle()}
     private lazy var aboutWindow = AboutPanel()
     @objc func about(){aboutWindow.makeKeyAndOrderFront(nil)}
-    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n双击切换缩放，滚轮或捏合缩放，拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nT / L　切换曲线 / 锁定 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n星级不会自动添加保留标记。")}
+    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击放大，右键或 ⌥ 单击缩小，双击切换实际大小与适应\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n星级不会自动添加保留标记。")}
 }
 let app=NSApplication.shared
 let delegate=Delegate()
