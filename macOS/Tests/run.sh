@@ -7,3 +7,5 @@ clang++ -fobjc-arc -std=c++17 Tests/check.mm .build/libRawLens.a -lz -framework 
 .build/check .build/fixtures/*.dng "$@"
 swiftc -swift-version 5 -target arm64-apple-macos13.0 -module-cache-path .build/modules -import-objc-header Bridge.h Photos.swift Tests/Workflow.swift .build/libRawLens.a -lc++ -lz -framework Metal -o .build/workflow
 .build/workflow
+swiftc -swift-version 5 -target arm64-apple-macos13.0 -O -module-cache-path .build/modules Viewer.swift Tests/Geometry.swift -o .build/geometry
+.build/geometry

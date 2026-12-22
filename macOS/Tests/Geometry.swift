@@ -1,0 +1,33 @@
+import AppKit
+
+@main enum GeometryTest {
+    static func main(){
+        let center=CGPoint(x:0.5,y:0.5)
+        var n=0
+        for scale:CGFloat in [1,2]{
+            for pixels in [CGSize(width:8256,height:5504),CGSize(width:4000,height:6000),CGSize(width:200,height:125)]{
+                let g=PhotoGeometry(size:CGSize(width:992,height:701),image:pixels,backing:scale)
+                let r=g.rect(nil,center)
+                precondition(r.width<=992.001 && r.height<=701.001)
+                precondition(abs(r.width-992)<0.001 || abs(r.height-701)<0.001)
+                precondition(g.limit(g.fit*0.99)==nil && g.limit(g.fit)==nil)
+                let p=CGPoint(x:470,y:354)
+                let z=g.limit(g.fit*3)!
+                let c=g.anchor(from:r,at:p,to:z)
+                let next=g.rect(z,c)
+                precondition(abs((p.x-r.minX)/r.width-(p.x-next.minX)/next.width)<0.0001)
+                precondition(abs((p.y-r.minY)/r.height-(p.y-next.minY)/next.height)<0.0001)
+                for i in 1...5000{
+                    let zz=g.limit(CGFloat(i%350)*0.07)
+                    let drag=CGPoint(x:CGFloat(i%21)-10,y:CGFloat(i%13)-6)
+                    let a=g.rect(zz,g.constrained(zz,drag))
+                    precondition(a.width+0.001>=r.width && a.height+0.001>=r.height)
+                    if a.width>992{precondition(a.minX<=0.001 && a.maxX>=991.999)}
+                    if a.height>701{precondition(a.minY<=0.001 && a.maxY>=700.999)}
+                    n+=1
+                }
+            }
+        }
+        print("PASS \(n) viewport cases, anchor, fit and pan limits")
+    }
+}
