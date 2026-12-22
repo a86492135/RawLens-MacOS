@@ -7,6 +7,14 @@
 
 **Jingtian.W** 于 2026 年 12 月 22 日基于 [RawLens 2.0.5 的这次提交](https://github.com/9v7dvs8mp4-a11y/RawLens/tree/808e80aebc550dc6f727a3f98fef6fedc9129f22) 完成独立 macOS 移植。本仓库维护 Mac 版。使用 Windows 或想支持原作者，请前往[原项目主页](https://github.com/9v7dvs8mp4-a11y/RawLens#readme)。
 
+## 下载安装
+
+**[下载 RawLens 2.0.6 · Apple Silicon 版 DMG](https://github.com/a86492135/RawLens-macOS/releases/download/v2.0.6/RawLens-2.0.6-arm64.dmg)**　·　[发布说明与校验值](https://github.com/a86492135/RawLens-macOS/releases/tag/v2.0.6)
+
+打开 DMG，将左侧的 RawLens 拖到右侧的 Applications（应用程序）文件夹。复制完成后推出磁盘映像，从「应用程序」启动。升级前请先退出旧版，出现同名提示时选择「替换」。
+
+适用于搭载 Apple 芯片、运行 macOS 13 或更新版本的 Mac。应用采用本地临时签名，未经 Apple 公证，首次打开时系统可能会阻止运行。也可以按下文说明从源码构建。
+
 ## 从一组连拍中选片
 
 将照片文件夹拖入窗口，按 **Z** 放大到实际像素，把画面移到想检查的细节。用方向键逐张切换，放大倍率和查看位置会保留。主图会先显示可用的预览，等右栏出现显影方式和耗时后，再判断焦点和色彩。
