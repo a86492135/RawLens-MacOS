@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/RawLens.png" alt="RawLens 图标" width="104"></p>
 <h1 align="center">RawLens for macOS</h1>
 <p align="center">在 Mac 上浏览全尺寸 RAW，比较连拍焦点，留下最喜欢的那一帧。</p>
-<p align="center"><strong>2.0.7</strong> · Apple Silicon · macOS 13 及以上 · <a href="LICENSE">GPL-3.0-only</a></p>
+<p align="center"><strong>2.0.8</strong> · Apple Silicon · macOS 13 及以上 · <a href="LICENSE">GPL-3.0-only</a></p>
 
 **感谢 [9v7dvs8mp4-a11y](https://github.com/9v7dvs8mp4-a11y) 开发并开源 [RawLens](https://github.com/9v7dvs8mp4-a11y/RawLens)。** 原作者公开了 RAW 显影引擎、GPU 着色器和测试方法，让我们能把逐张看焦点、比较曝光和标记原片的工作流程带到 Mac 上。
 
@@ -9,7 +9,7 @@
 
 ## 下载安装
 
-**[下载 RawLens 2.0.7 · Apple Silicon 版 DMG](https://github.com/a86492135/RawLens-macOS/releases/download/v2.0.7/RawLens-2.0.7-arm64.dmg)**　·　[发布说明与校验值](https://github.com/a86492135/RawLens-macOS/releases/tag/v2.0.7)
+**[下载 RawLens 2.0.8 · Apple Silicon 版 DMG](https://github.com/a86492135/RawLens-macOS/releases/download/v2.0.8/RawLens-2.0.8-arm64.dmg)**　·　[发布说明与校验值](https://github.com/a86492135/RawLens-macOS/releases/tag/v2.0.8)
 
 打开 DMG，将左侧的 RawLens 拖到右侧的 Applications（应用程序）文件夹。复制完成后推出磁盘映像，从「应用程序」启动。升级前请先退出旧版，出现同名提示时选择「替换」。
 
@@ -17,14 +17,15 @@
 
 ## 从一组连拍中选片
 
-从首页选择本机磁盘、外接硬盘或已挂载的存储卡，也可以直接拖入照片文件夹。按 **Z** 放大到实际像素，把画面移到想检查的细节。用方向键逐张切换，放大倍率和查看位置会保留。主图会先显示可用的预览，等右栏出现显影方式和耗时后，再判断焦点和色彩。
+从首页选择本机磁盘、外接硬盘或已挂载的存储卡，也可以直接拖入照片文件夹。点击右上角的「网格」查看整个文件夹，点击缩略图进入单张模式。把光标移到想检查的细节，单击平滑放大到实际像素，再点一次恢复全图。用方向键逐张切换，放大倍率和查看位置会保留。主图会先显示可用的预览，等右栏出现显影方式和耗时后，再判断焦点和色彩。
 
 | 操作 | 快捷键 |
 | --- | --- |
 | 打开照片或文件夹 | ⌘O |
 | 前后翻图 | ← / → |
 | 实际像素、适应窗口 | Z / F |
-| 以光标为中心放大、缩小 | 单击、右键或 ⌥ 单击 |
+| 切换网格和单张 | ⌘2，Esc 返回单张 |
+| 放大检查、恢复全图 | 单击切换，右键或 ⌥ 单击恢复全图 |
 | 在 AgX 下锁定或释放增益 | L |
 | 标记保留或取消保留 | Q 或空格 |
 | 评分、清除评分 | 1–5、0 |
@@ -44,11 +45,12 @@ bash macOS/Tests/run.sh
 
 生成的应用位于 `macOS/dist/RawLens.app`，采用本地临时签名，未经 Apple 公证。将应用移到「应用程序」即可使用。升级时先退出旧版，再替换同名应用。更多细节见[构建、测试与兼容性说明](macOS/README.md)。
 
-## 2.0.7 更新
+## 2.0.8 更新
 
-- 主界面仅保留 AgX。照片框内支持放大镜、滚轮、触控板捏合和拖动，最小倍率等于适应窗口。缩放时只变换照片图层。
-- 右侧集中显示 RGB 与亮度直方图、曝光、拍摄信息和解码耗时。评分与保留操作固定在底部。
-- Metal 显影改用 16 位定点中间缓冲。Metal 和 CPU 都支持自动彩噪抑制，可在设置中关闭。调整仅作用于 RAW 浏览画面。
+- 单击照片直接放大到 100%，再次单击适应窗口。放大期间可以拖动，也可用滚轮或触控板调整倍率。小图在适应窗口时已达到 100% 或以上，单击会放大到适应倍率的两倍。
+- 右上角的网格支持小、中、大三档缩略图。网格显示当前文件夹的全部支持格式，单张模式依旧按 RAW 与普通图片分组，避免误清理其他类型的原片。
+- RAW 预览默认增加 1/3 EV，并逐渐减小高光区域的补偿。右栏可按 1/3 档调整，范围为 −1 至 +1 EV，点击数值回到 0 EV。
+- Metal 和 CPU 共用亮度降噪与边缘锐化逻辑。设置中可分别关闭亮度降噪、彩噪抑制和锐化。以上调整不改写原片。
 
 ## macOS 版改动
 
