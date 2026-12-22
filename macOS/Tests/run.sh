@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 bash compile.sh
 python3 Tests/make_fixture.py .build/fixtures
+cat Detail.h Develop.metal > .build/Develop.metal
 clang++ -fobjc-arc -std=c++17 Tests/check.mm .build/libRawLens.a -lz -framework Foundation -framework Metal -framework CoreGraphics -o .build/check
 .build/check .build/fixtures/*.dng "$@"
 swiftc -swift-version 5 -target arm64-apple-macos13.0 -module-cache-path .build/modules -import-objc-header Bridge.h Photos.swift Tests/Workflow.swift .build/libRawLens.a -lc++ -lz -framework Metal -o .build/workflow

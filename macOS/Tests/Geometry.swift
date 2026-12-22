@@ -12,7 +12,18 @@ import AppKit
                 precondition(g.limit(target)==target)
                 precondition(g.fit<1 ? target==1 : target==g.fit*2)
                 let inspected=g.rect(target,center)
-                if target==1 {precondition(inspected.width*scale==pixels.width)}
+                if target==1 {
+                    precondition(inspected.width*scale==pixels.width)
+                    for focus in [CGPoint.zero,center,CGPoint(x:1,y:1)]{
+                        let v=g.rect(target,focus)
+                        let area=g.detailArea(v,padding:0)!
+                        precondition(area.crop.maxY+area.layer.minY==pixels.height)
+                        precondition(area.crop.minX==area.layer.minX)
+                        precondition(CGRect(origin:.zero,size:pixels).contains(area.crop))
+                        if focus == .zero {precondition(area.layer.minX==0 && area.crop.maxY==pixels.height)}
+                        if focus.x==1 {precondition(area.layer.maxX==pixels.width && area.crop.minY==0)}
+                    }
+                }
                 precondition(g.rect(nil,g.anchor(from:inspected,at:.zero,to:nil))==r)
                 precondition(r.width<=992.001 && r.height<=701.001)
                 precondition(abs(r.width-992)<0.001 || abs(r.height-701)<0.001)
