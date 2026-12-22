@@ -10,3 +10,5 @@ swiftc -swift-version 5 -target arm64-apple-macos13.0 -module-cache-path .build/
 .build/workflow
 swiftc -swift-version 5 -target arm64-apple-macos13.0 -O -module-cache-path .build/modules Viewer.swift Tests/Geometry.swift -o .build/geometry
 .build/geometry
+swiftc -swift-version 5 -target arm64-apple-macos13.0 -module-cache-path .build/modules Updates.swift Tests/UpdateChecks.swift -o .build/update-checks
+.build/update-checks
