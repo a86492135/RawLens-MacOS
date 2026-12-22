@@ -1,67 +1,53 @@
-<p align="center"><img src="docs/RawLens.png" alt="RawLens 图标" width="112"></p>
-<h1 align="center">RawLens 2.0.5</h1>
-<p align="center">为高速连拍选片设计的 Windows RAW 浏览器</p>
-<p align="center"><a href="src/">应用源码</a> · <a href="docs/BUILD.md">编译与复测</a> · <a href="docs/bench/">实测记录</a> · <a href="THIRD_PARTY.md">开源致谢</a> · <a href="LICENSE">GPL-3.0-only</a></p>
+<p align="center"><img src="docs/RawLens.png" alt="RawLens 图标" width="104"></p>
+<h1 align="center">RawLens for macOS</h1>
+<p align="center">在 Mac 上浏览全尺寸 RAW，比较连拍焦点，留下最喜欢的那一帧。</p>
+<p align="center"><strong>2.0.6</strong> · Apple Silicon · macOS 13 及以上 · <a href="LICENSE">GPL-3.0-only</a></p>
 
-拍完一组飞鸟，先看姿态，再放大到 100% 检查眼睛和羽毛的焦点，最后留下最清晰的那一张。RawLens 把这几个动作放在同一个窗口里。你查看当前照片时，程序可以在后台解码相邻照片。
+**感谢 [9v7dvs8mp4-a11y](https://github.com/9v7dvs8mp4-a11y) 开发并开源 [RawLens](https://github.com/9v7dvs8mp4-a11y/RawLens)。** 原作者公开了 RAW 显影引擎、GPU 着色器和测试方法，让我们能把逐张看焦点、比较曝光和标记原片的工作流程带到 Mac 上。
 
-在一台 RTX 5070 Laptop 笔记本上，**6 张约 4512 万像素的佳能 CR3，三路并发平均 578 毫秒完成整组解码，约 10.38 张/秒**。这是预热后生成共享纹理的批处理吞吐量。首次打开文件夹、屏幕呈现和按键响应时间另计。
+**Jingtian.W** 于 2026 年 12 月 22 日基于 [RawLens 2.0.5 的这次提交](https://github.com/9v7dvs8mp4-a11y/RawLens/tree/808e80aebc550dc6f727a3f98fef6fedc9129f22) 完成独立 macOS 移植。本仓库维护 Mac 版。使用 Windows 或想支持原作者，请前往[原项目主页](https://github.com/9v7dvs8mp4-a11y/RawLens#readme)。
 
-## 从整组连拍找到一张好照片
+## 从一组连拍中选片
 
-| 操作 | 快捷键 | 用途 |
-| --- | --- | --- |
-| 打开文件夹、前后翻图 | O、← / → | 在胶片条中定位照片，查看直方图、EXIF 和解码信息 |
-| 检查细节 | Z / F | 在实际像素和适应窗口之间切换，拖动画面检查焦点 |
-| 比较同组曝光 | L | 在 AgX 模式锁定当前增益，便于观察连拍之间的亮度差异 |
-| 保留、评分 | Q 或空格、1–5、0 | 切换保留标记、打星、清除评分，保留键可自定义 |
-| 清理 | Del | 将当前照片移入回收站 |
+将照片文件夹拖入窗口，按 **Z** 放大到实际像素，把画面移到想检查的细节。用方向键逐张切换，放大倍率和查看位置会保留。主图会先显示可用的预览，等右栏出现显影方式和耗时后，再判断焦点和色彩。
 
-**批量清理按保留标记判断。** 评分和保留是两个独立操作。使用右下角的批量清理前，请核对未保留张数，并做好备份。
+| 操作 | 快捷键 |
+| --- | --- |
+| 打开照片或文件夹 | ⌘O |
+| 前后翻图 | ← / → |
+| 实际像素、适应窗口 | Z / F |
+| 切换 AgX 与 RawLens 曲线 | T |
+| 在 AgX 下锁定或释放增益 | L |
+| 标记保留或取消保留 | Q 或空格 |
+| 评分、清除评分 | 1–5、0 |
+| 复制本组已保留的原片 | ⌘E |
+| 在访达中显示当前文件 | ⌘R |
 
-## 解码速度从哪里来
+**打星和保留是两个独立操作。** 批量清理会包含打过星但没有标记保留的照片。请先在「未保留」里逐张核对并备份。评分和保留标记保存在本机，显影结果不会写入 RAW。详见[使用说明](macOS/使用说明.txt)。
 
-- **让 CPU 和 GPU 同时工作。** [后台任务](src/workers.cpp) 预取相邻照片，[RAW 引擎](src/raw_engine.cpp) 组织解包、去马赛克、颜色变换与输出。程序可按本机硬件推荐性能设置，也可在菜单里恢复初始设置。
-- **减少全尺寸画面往返。** 这组测试中每张 BGRA 输出约 172 MiB。设备与路径兼容时，[渲染器](src/render.cpp) 可以直接使用共享纹理，减少把整幅画面读回内存再上传的开销。
-- **给不同显卡提供入口。** [CUDA](src/cuda_decode.cpp) 和 [DirectCompute](src/dx_decode.cpp) 提供两条 GPU 路径，后者可用于支持相应 Direct3D 11 功能的 AMD、Intel 和 NVIDIA 设备。另有 CPU 回退。CR3 显存直连（U）与 X-Trans GPU 去马赛克（X）为实验功能。
-- **保留选片时的颜色判断依据。** 可切换 AgX 与 RawLens 曲线，选择相机矩阵，优先读取本机 [Adobe Standard DCP](src/dcp.h)（P），或开启显示器 ICC（I）。实际效果取决于相机、配置文件与显示设备。
+## 在 Mac 上构建
 
-## 在同一台机器上对比四种路径
+在 Apple Silicon Mac 上准备好 Xcode、命令行开发工具和 Python 3。在仓库根目录执行以下命令。
 
-Windows x64 · Ryzen 9 8945HX · GeForce RTX 5070 Laptop GPU · 驱动 621.01 · Canon EOS R5 Mark II · 6 张不同的 CR3 · ISO 100–1000。每张输出 180,489,344 字节。每种并发度测两轮，表中为整组平均耗时。
-
-| GPU 后端 | CRX 重建 | 单路 | 三路 | 三路吞吐 | 相对同路径单路 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| CUDA | [CPU](docs/bench/auto-cpu.txt) | 1156 ms | 648.5 ms | 9.25 张/秒 | 1.78× |
-| CUDA | [GPU 显存直连](docs/bench/auto-gpu.txt) | 1078.5 ms | 711 ms | 8.44 张/秒 | 1.52× |
-| DirectCompute | [CPU](docs/bench/directcompute-cpu.txt) | 1101.5 ms | 578 ms | 10.38 张/秒 | 1.91× |
-| DirectCompute | [GPU 显存直连](docs/bench/directcompute-gpu.txt) | 1133 ms | 578 ms | 10.38 张/秒 | 1.96× |
-
-**三路并发在四组测试中都更快。** CUDA 单路开启显存直连后节省了 77.5 ms，三路时却多用了 62.5 ms。DirectCompute 三路的两种路径耗时相同。显存直连将部分 [CRX 重建](src/crx.hlsl) 工作交给 GPU，CPU 仍参与熵解码。表中四组都使用 GPU 显影。
-
-**切换 CRX 路径会改变像素吗？** 在 [CUDA](docs/bench/parity-auto.txt) 和 [DirectCompute](docs/bench/parity-directcompute.txt) 各自内部，逐张比较 CPU 重建和显存直连的结果。12 组对照共检查 2,165,872,128 个 BGRA 字节，差异为 0，各对照组的场景增益相同。该测试只验证同一后端内这两条路径的一致性。不同后端之间的输出、相机原厂软件的色彩表现，以及其他显卡上的速度仍需单独测试。
-
-## 获取源码与运行
-
-下载 [v2.0.5 源码 ZIP](https://github.com/9v7dvs8mp4-a11y/RawLens/archive/refs/tags/v2.0.5.zip) 或用 Git 克隆仓库。安装 w64devkit 并将 bin 加入 PATH 后，在项目根目录运行以下命令。
-
-```powershell
-sh build.sh
-.\build\RawLens.exe
+```sh
+bash macOS/build.sh
+bash macOS/Tests/run.sh
 ```
 
-[构建与复测指南](docs/BUILD.md) 包含编译环境、GPU 内核重建方法和测试命令。仓库提供源代码及匿名测试记录，测试原片与本机设置未上传。
+生成的应用位于 `macOS/dist/RawLens.app`，采用本地临时签名，未经 Apple 公证。将应用移到「应用程序」即可使用。升级时先退出旧版，再替换同名应用。更多细节见[构建、测试与兼容性说明](macOS/README.md)。
 
-## 开源致谢与联系
+## macOS 版改动
 
-感谢 **LibRaw、dcraw、zlib、Blender 与 AgX 社区、w64devkit、MinGW-w64、GCC 和 libgomp** 的开发者。详见[项目链接、第三方许可与源码修改记录](THIRD_PARTY.md)。
+- 使用 SwiftUI 和 AppKit 实现原生窗口、胶片条、拖放、缩放、快捷键和废纸篓操作。
+- 将原项目的 GPU 显影流程移植到 Metal，复用中间缓冲区。遇到不支持的算法或设备时改用 CPU。
+- 根据翻图方向预读相邻照片，取消过期解码任务。对部分索尼无损 ARW 并行解包，其他布局沿用原路径。
 
-RawLens 自有代码采用 [GNU GPL v3.0](LICENSE)（GPL-3.0-only）。欢迎通过 [Issues](https://github.com/9v7dvs8mp4-a11y/RawLens/issues) 反馈问题，请附上机型、RAW 格式、显卡、驱动版本和复现步骤。
+在 M1 Max 上，用同一张 Sony α1 II 的 8704 × 6144 无损 ARW 各测试 4 次，平均解包耗时从 654 ms 降至 101 ms，解包后的传感器数据逐字节一致。此项只衡量解包。显影、显示和整组连拍的实际速度还会受文件、设备和缓存影响。详见[测试方法和适用范围](macOS/README.md)。
 
-**小红书号 4144059530**
+## 开源许可与致谢
 
-## 可以请作者喝杯咖啡
+原项目及贡献者保留各自的版权。本移植版整体按 [GNU GPL 第 3 版（GPL-3.0-only）](LICENSE) 发布，在适用法律允许的范围内不提供担保。再分发二进制版本时，请同时提供该版本完整对应源码及构建脚本的获取方式。
 
-<p align="center">
-  <img src="docs/coffee.jpg" alt="微信收款码" width="280">
-</p>
+感谢 LibRaw、dcraw、zlib、Blender 和 AgX 社区。各组件的著作权、许可及修改记录见[第三方声明](THIRD_PARTY.md)。原项目的 Windows 源码、构建工具和测试记录保留在仓库中。
+
+反馈 Mac 版问题时，请在本仓库的 Issues 中附上 macOS 版本、芯片型号、相机型号、RAW 压缩方式及复现步骤。公开截图前请检查照片定位和文件路径等个人信息。
