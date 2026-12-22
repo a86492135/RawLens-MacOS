@@ -6,9 +6,10 @@
 #include "../raw_engine.h"
 static void checkDetail(NSString* path,RLSettings s) {
     s.metal=false;s.locked=2048;s.sharpen=true;
-    double sigma[3],mean[3],edge[3];
-    for(int k=0;k<3;k++)@autoreleasepool{
-        s.luma=k!=0;s.exposureThirds=k==2?1:0;
+    double sigma[4],mean[4],edge[4];
+    const double ev[]={0,0,0.60,0.60};
+    for(int k=0;k<4;k++)@autoreleasepool{
+        s.luma=(k==1||k==2);s.exposureEV=ev[k];
         RLFrame *f=RLDecode(path,s);
         assert(f.image);
         CFDataRef data=CGDataProviderCopyData(CGImageGetDataProvider(f.image));
@@ -22,9 +23,18 @@ static void checkDetail(NSString* path,RLSettings s) {
         }
         CFRelease(data);
         mean[k]=sum/n;sigma[k]=sqrt(ss/n-mean[k]*mean[k]);edge[k]=contrast/480;
-        NSLog(@"luma %d EV thirds %d mean %.3f std %.3f edge %.3f",s.luma,s.exposureThirds,mean[k],sigma[k],edge[k]);
+        NSLog(@"luma %d EV %.2f mean %.3f std %.3f edge %.3f",s.luma,s.exposureEV,mean[k],sigma[k],edge[k]);
     }
     assert(sigma[1]<sigma[0] && fabs(edge[1]/edge[0]-1)<.02 && mean[2]>mean[1]);
+    assert(sigma[2]<sigma[3] && fabs(edge[2]/edge[3]-1)<.02);
+    const auto defaults=DecodeOptions{};
+    assert(defaults.exposureEV==0.60 && defaults.sharpenAmount==86);
+    // Compare the same supported ridge, preserving the hard-edge cap.
+    auto ridge=[](int amt){return textureDelta(111,111,111,92,92,92,92,92,92,amt,9,true);};
+    assert(ridge(defaults.sharpenAmount)>ridge(78));
+    assert(textureDelta(92,92,92,92,92,86,86,86,86,86,9,false)==0);
+    assert(textureDelta(92,92,92,92,92,86,86,86,86,86,9,true)<0);
+    assert(textureDelta(92,92,92,92,92,5,5,5,5,86,9,true)==0);
     assert(detailDelta(92,60,92,92,92,78,9,true)>0);
     assert(detailDelta(93,92,92,92,92,78,9,true)<0);
     // Continuous 1 px detail survives; an unsupported speck is not sharpened.
@@ -33,15 +43,20 @@ static void checkDetail(NSString* path,RLSettings s) {
     assert(textureDelta(100,92,92,92,92,92,92,92,92,78,9,true)<=0);
     assert(textureDelta(92,92,92,92,92,92,92,92,92,78,9,true)==0);
     assert(textureDelta(200,25,200,200,200,25,200,25,200,78,9,true)<=8);
-    for(int step=-3;step<=3;step++){
+    for(int step=-10;step<=10;step++){
         std::vector<float> curve;
-        BuildAgxYLut(8,curve,step);
+        BuildAgxYLut(8,curve,step/10.0);
         assert(curve.size()==65536 && std::is_sorted(curve.begin(),curve.end()));
         assert(curve.front()>=0 && curve.back()<=1 && curve[62000]<curve.back());
     }
+    std::vector<float> third,actual,twoThirds;
+    BuildAgxYLut(2,third,1./3);
+    BuildAgxYLut(2,actual,defaults.exposureEV);
+    BuildAgxYLut(2,twoThirds,2./3);
+    assert(third[4096]<actual[4096] && actual[4096]<twoThirds[4096]);
 }
 static void checkChroma(NSString* path,RLSettings s) {
-    s.sharpen=false;s.locked=2048;
+    s.sharpen=false;s.locked=2048;s.exposureEV=0.60;
     double sigma[2],contrast[2];
     for(int k=0;k<2;k++){
         s.disableChroma=(k==0);

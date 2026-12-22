@@ -1,6 +1,29 @@
 import AppKit
 @main enum Test {
     static func main() throws {
+        var opts=Options()
+        precondition(opts.settings.exposureEV==0.60 && Options.evText(opts.ev)=="+0.60 EV")
+        let defaults=try JSONEncoder().encode(opts)
+        var legacy=try JSONSerialization.jsonObject(with:defaults) as! [String:Any]
+        for thirds in -3...3 {
+            legacy["exposureThirds"]=thirds
+            let data=try JSONSerialization.data(withJSONObject:legacy)
+            opts=try JSONDecoder().decode(Options.self,from:data)
+            precondition(opts.ev==Double(thirds)/3 && opts.evPresets.contains(0.60))
+            opts.ev=0.6
+            let saved=try JSONEncoder().encode(opts)
+            let restored=try JSONDecoder().decode(Options.self,from:saved)
+            precondition(restored.settings.exposureEV==0.6)
+        }
+        for n in stride(from:5,through:-11,by:-1){
+            opts.stepExposure(-1)
+            precondition(opts.ev==max(-1,Double(n)/10))
+        }
+        for n in -9...11 {
+            opts.stepExposure(1)
+            precondition(opts.ev==min(1,Double(n)/10))
+        }
+        print("PASS +0.60 EV default, legacy settings, bounds and 0.10 EV controls")
         let dir=URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent(".build/fixtures")
         let sample=dir.appendingPathComponent("测试 01.dng")
         let tsv=dir.appendingPathComponent(UUID().uuidString+".tsv")
