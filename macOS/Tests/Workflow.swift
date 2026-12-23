@@ -23,6 +23,16 @@ import AppKit
             opts.stepExposure(1)
             precondition(opts.ev==min(1,Double(n)/10))
         }
+        precondition(Options.parseExposure(" +0.45 EV ")==0.45)
+        precondition(Options.parseExposure("−0,35") == -0.35)
+        for value in ["1.01","-1.1","1e-2","nan","inf","--","","+","0.5a","0..5"] {
+            precondition(Options.parseExposure(value)==nil)
+        }
+        var changed=Options()
+        changed.ev=0.45;changed.stepExposure(1)
+        precondition(changed.ev==0.55 && Options().canReExpose(as:changed))
+        changed.sharpen.toggle()
+        precondition(!Options().canReExpose(as:changed))
         print("PASS +0.60 EV default, legacy settings, bounds and 0.10 EV controls")
         let dir=URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent(".build/fixtures")
         let sample=dir.appendingPathComponent("测试 01.dng")
@@ -54,19 +64,49 @@ import AppKit
             }
         }
         q.waitUntilAllOperationsAreFinished()
+        let files=(1...4).map{dir.appendingPathComponent(String(format:"测试 %02d.dng",$0))}
+        let pipe=Pipeline()
+        func waitFor(_ ready:()->Bool) {
+            let end=Date().addingTimeInterval(10)
+            while !ready() && Date()<end {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+            precondition(ready())
+        }
+        // Include cancellation before the foreground can signal unpack completion.
+        for i in 0..<16 {
+            pipe.load([files[i%4],files[(i+1)%4]],options:Options()){_,_ in}
+            if i.isMultiple(of:3){pipe.clear()}
+        }
+        pipe.clear()
+        var complete=Set<URL>()
+        pipe.load(files,options:Options()) {url,photo in
+            precondition(photo.image != nil && !photo.previewOnly)
+            complete.insert(url)
+        }
+        waitFor{complete.count==4}
+        pipe.clear()
+        let missing=dir.appendingPathComponent("not-present.nef")
+        pipe.load([missing,files[0]],options:Options()){url,photo in
+            if url==missing {precondition(photo.image==nil)}else{precondition(photo.image != nil)}
+            complete.insert(url)
+        }
+        waitFor{complete.contains(missing) && pipe.cache.object(forKey:files[0] as NSURL) != nil}
+        pipe.clear()
+        print("PASS rapid prefetch cancellation, overlapping decode, failed foreground recovery")
         let png=Photo(URL(fileURLWithPath:"../docs/RawLens.png"),Options())
         precondition(png.image?.width==256 && png.hist.count==1024)
         print("PASS ImageIO")
         precondition(URL(fileURLWithPath:"sample.NeF").supportsRawRecovery)
         precondition(URL(fileURLWithPath:"sample.cR3").supportsRawRecovery)
-        precondition(!sample.supportsRawRecovery && !png.previewOnly)
+        precondition(sample.supportsRawRecovery && !png.previewOnly)
+        precondition(!URL(fileURLWithPath:"a.jpg").supportsRawRecovery)
+        for ext in rawTypes {precondition(URL(fileURLWithPath:"a."+ext.uppercased()).supportsRawRecovery)}
         var compatibility=Options()
         precondition(!compatibility.systemRaw)
         compatibility.systemRaw=true
         let stored=try JSONEncoder().encode(compatibility)
         let roundTrip=try JSONDecoder().decode(Options.self,from:stored)
         precondition(roundTrip.settings.preferSystem && roundTrip.ev==Options.defaultEV)
-        for suffix in ["NEF","CR3"] {
+        for suffix in ["NEF","CR3","DNG","ARW","RAF","RW2","X3F"] {
             let invalid=dir.appendingPathComponent(UUID().uuidString+"."+suffix)
             defer {try? FileManager.default.removeItem(at:invalid)}
             try Data("not a photo".utf8).write(to:invalid)
@@ -75,7 +115,7 @@ import AppKit
             let aborted=Photo(invalid,compatibility,request:cancelled)
             precondition(aborted.image==nil && !aborted.previewOnly && aborted.error=="cancelled")
         }
-        print("PASS NEF/CR3 routing, preferences, invalid input and cancellation")
+        print("PASS RAW routing, preferences, invalid input and cancellation")
         for argument in CommandLine.arguments.dropFirst() {
             let file=URL(fileURLWithPath:argument)
             if !file.supportsRawRecovery {continue}
