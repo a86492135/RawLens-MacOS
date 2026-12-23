@@ -5,8 +5,8 @@
 <p align="center"><strong>放大看焦点，左右比连拍，一键留下原片。</strong></p>
 <p align="center">macOS 版作者 <strong>Jingtian.W</strong>　·　Apple Silicon　·　macOS 13+</p>
 <p align="center">
-  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.11/RawLens-2.0.11-arm64.dmg"><strong>下载 2.0.11 安装镜像（DMG）</strong></a>
-  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.11">更新记录与校验值</a>
+  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.12/RawLens-2.0.12-arm64.dmg"><strong>下载 2.0.12 安装镜像（DMG）</strong></a>
+  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.12">更新记录与校验值</a>
   　·　<a href="macOS/使用说明.txt">完整使用说明</a>
 </p>
 
@@ -31,6 +31,18 @@
 
 > [!IMPORTANT]
 > **打星不会自动保留。** 批量清理会把当前组所有未标记保留的照片移到废纸篓，包括已打星的照片。先切到「未保留」逐张核对并备份，再回到「全部照片」操作。
+
+## 尼康 NEF 和佳能 CR3
+
+2.0.12 默认优先使用原有引擎。遇到无法解包的 NEF 或 CR3，会自动尝试 Mac 自带的 RAW 解码，无需安装其他软件。支持的机型和压缩方式取决于 macOS 版本。
+
+| 右侧信息栏的提示 | 当前看到的内容 |
+| --- | --- |
+| Metal 或 CPU | RawLens 直接显影的 RAW |
+| macOS RAW · AgX | 系统解码的全尺寸 RAW，继续由 RawLens 处理曝光、色调与细节 |
+| 相机内嵌预览 | 两种解码均不可用时显示的相机预览，可评分和复制原片，无法调整 RAW 曝光 |
+
+如果照片能打开但画面异常，请点工具栏「显影与浏览设置」，勾选 **优先使用系统 RAW（NEF 和 CR3）**，再看右侧显示的引擎。如果正在查看 CFA，请先按 **D** 开启去马赛克。
 
 ## 看图时常用的设置
 
