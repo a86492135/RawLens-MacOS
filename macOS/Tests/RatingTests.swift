@@ -54,7 +54,18 @@ import ImageIO
         s.open(jpeg)
         done{!s.busy && !s.scanning && s.current != nil}
         precondition(s.url==jpeg && s.list.count==2 && s.mark.stars==3 && !s.raw && s.bulkCount==1)
-        s.toggleGrid();s.openTile(raw)
+        precondition(s.photoshopSource()==jpeg)
+        s.toggleGrid()
+        precondition(s.photoshopSource(raw)==raw && s.url==jpeg)
+        precondition(s.photoshopSource(sidecar)==nil && s.photoshopSource(jpg1)==nil)
+        s.busy=true
+        precondition(s.photoshopSource(raw)==nil)
+        s.busy=false
+        let request=Session.finderPreviewRequest(raw)
+        precondition(request.iconMode && request.size.width*request.scale==512)
+        precondition(request.representationTypes == .thumbnail && request.minimumDimension>0)
+        s.openTile(raw)
+        precondition(s.photoshopSource()==raw)
         precondition(s.url==raw && s.raw && s.mark==Mark(stars:5,keep:true) && s.bulkCount==0)
         done{s.current != nil}
         let before=s.current!
