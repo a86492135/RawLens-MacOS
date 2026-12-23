@@ -6,7 +6,7 @@ typedef struct {
     int quality, tone, locked;
     bool disableChroma;
     double exposureEV;
-    bool luma;
+    bool luma, preferSystem;
 } RLSettings;
 @interface RLFrame : NSObject
 @property(nonatomic,readonly,nullable) CGImageRef image;
@@ -15,10 +15,12 @@ typedef struct {
 @property(nonatomic,copy) NSArray<NSArray<NSString *> *> *rows;
 @property(nonatomic,copy) NSData *bins;
 @property(nonatomic) float gain;
+@property(nonatomic) BOOL systemRaw;
 @property(nonatomic) double ms;
 @end
 @interface RLRequest : NSObject
 - (void)cancel;
+@property(nonatomic, readonly) BOOL isCancelled;
 - (RLFrame *)decode:(NSString *)path settings:(RLSettings)config;
 @end
 FOUNDATION_EXPORT RLFrame *RLDecode(NSString *path, RLSettings config);

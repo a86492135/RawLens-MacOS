@@ -1017,19 +1017,15 @@ static void DebugAgxScene(const ushort (*src)[4], int w, int h, int colors,
                  (unsigned long long)overAgx);
 }
 
-static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int locked, bool chroma, bool luma, double exposureEV,const profile::Correction &map,
+static bool BuildDisplayDirect(LinearPixel *src, int sw, int sh, int colors, int flip, float iso,
+                               int sharpenAmount, int tone, int locked, bool chroma, bool luma,
+                               double exposureEV, const profile::Correction &map,
                                std::shared_ptr<ImageData> &img, std::wstring &err) {
-    const auto &S = raw.imgdata.sizes;
-    ushort(*src)[4] = raw.imgdata.image;
-    int sw = (int)S.width;
-    int sh = (int)S.height;
     if (!src || sw <= 0 || sh <= 0) {
         err = L"解码输出为空";
         return false;
     }
-    int colors = raw.imgdata.idata.colors;
     if (colors < 1) colors = 3;
-    int flip = S.flip & 7;
     int ow = (flip & 4) ? sh : sw;
     int oh = (flip & 4) ? sw : sh;
     try {
@@ -1041,7 +1037,7 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
     img->w = ow;
     img->h = oh;
 
-    if(chroma) CleanChromaHalf(src, sw, sh, colors, raw.imgdata.other.iso_speed);
+    if(chroma) CleanChromaHalf(src, sw, sh, colors, iso);
     if(!map.table.empty() && colors==3){
         parallelRows(0,sh,[&](int first,int end,int){
             for (int y = first; y < end;y++)for(int x=0;x<sw;x++){
@@ -1131,7 +1127,7 @@ static bool BuildDisplayDirect(LibRaw &raw, int sharpenAmount, int tone, int loc
             }
         });
     }
-    SharpenBgra(img->bgra,ow,oh,sharpenAmount,SharpenThreshold(raw.imgdata.other.iso_speed),luma);
+    SharpenBgra(img->bgra,ow,oh,sharpenAmount,SharpenThreshold(iso),luma);
     BuildHistogram(img->bgra.data(),ow,oh,*img);
     return true;
 }
@@ -1438,6 +1434,29 @@ static void ApplyCfaFilter(LibRaw &raw) {
     });
 }
 
+// Canon includes a thin sensor border beyond the camera's default output.
+// Only trim an in-bounds, Bayer-aligned inset. Keep the original row pitch.
+static void ApplyCanonInset(LibRaw &raw) {
+    auto &d = raw.imgdata;
+    auto &s = d.sizes;
+    const auto crop = s.raw_inset_crops[0];
+    if (d.idata.maker_index != LIBRAW_CAMERAMAKER_Canon || !d.rawdata.raw_image ||
+        d.idata.filters < 1000 || s.width != s.iwidth || s.height != s.iheight ||
+        crop.cwidth < 32 || crop.cheight < 32 || crop.cleft < s.left_margin || crop.ctop < s.top_margin ||
+        crop.cleft + crop.cwidth > s.left_margin + s.width ||
+        crop.ctop + crop.cheight > s.top_margin + s.height ||
+        crop.cleft + crop.cwidth > s.raw_width || crop.ctop + crop.cheight > s.raw_height ||
+        s.width - crop.cwidth > 128 || s.height - crop.cheight > 128 ||
+        ((crop.cleft - s.left_margin) | (crop.ctop - s.top_margin) | crop.cwidth | crop.cheight) & 1) return;
+    // LibRaw restores its snapshot for CPU processing. Metal uses the live copy.
+    for (auto *size : {&s, &d.rawdata.sizes}) {
+        size->left_margin = crop.cleft;
+        size->top_margin = crop.ctop;
+        size->width = size->iwidth = crop.cwidth;
+        size->height = size->iheight = crop.cheight;
+    }
+}
+
 static bool DecodeAttempt(bool allowResident,const std::wstring &path, const DecodeOptions &opt,
                    const std::atomic<int> *cancelGen, int myGen,
                    std::shared_ptr<ImageData> &out, std::wstring &err,
@@ -1487,6 +1506,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
     }
     if (cancelGen && cancelGen->load() != myGen) { err = L"cancelled"; return false; }
 
+    if (LowerExt(path)==L".cr3") ApplyCanonInset(*raw);
     profile::Correction correction;
     bool external=false;
     if(opt.dcp && opt.tone==1 && opt.demosaic){
@@ -1544,7 +1564,9 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
 
     // 首选：直接在 16-bit 线性数据上做显示映射，省掉一次全图拷贝，
     // 并用百分位白点 + 柔性高光肩部避免溢出。
-    if (BuildDisplayDirect(*raw, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, opt.luma, opt.exposureEV, correction, img, err)) {
+    const auto &decoded = raw->imgdata;
+    if (BuildDisplayDirect(decoded.image, decoded.sizes.width, decoded.sizes.height, decoded.idata.colors,
+                           decoded.sizes.flip & 7, decoded.other.iso_speed, sharpenAmount, opt.tone, opt.lockedGain, opt.chroma, opt.luma, opt.exposureEV, correction, img, err)) {
         double t4 = NowMs();
         ExtractExif(*raw, path, img->exif);
         img->exif.width = img->w;
@@ -1628,7 +1650,58 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
     return true;
 }
 
+static bool DevelopAppleRaw(const std::wstring &path, const DecodeOptions &opt,
+                            std::shared_ptr<ImageData> &out, std::wstring &err) {
+    const auto start=NowMs();
+    auto img=std::make_shared<ImageData>();
+    float iso=0;
+    {
+        auto info=std::make_unique<LibRaw>();
+        if(info->open_file(NarrowUtf8(path).c_str())==LIBRAW_SUCCESS) {
+            ExtractExif(*info,path,img->exif);
+            iso=info->imgdata.other.iso_speed;
+        }
+    }
+    const auto rendering=NowMs();
+    LinearRaw linear;
+    if(opt.cancelled() || !AppleRawLinear(path,opt,linear) || opt.cancelled()) return false;
+    const auto converting=NowMs();
+    // CIRAWFilter has already applied orientation and white balance.
+    if(!BuildDisplayDirect(linear.pixels.get(),linear.width,linear.height,3,0,iso,
+                           opt.sharpen ? opt.sharpenAmount : 0,opt.tone,opt.lockedGain,
+                           opt.chroma,opt.luma,opt.exposureEV,{},img,err) || opt.cancelled()) return false;
+    img->systemRaw=true;
+    img->exif.width=img->w; img->exif.height=img->h;
+    img->openMs=rendering-start;
+    img->processMs=converting-rendering;
+    img->convertMs=NowMs()-converting;
+    img->totalMs=NowMs()-start;
+    out=std::move(img);
+    err.clear();
+    return true;
+}
+
 bool DecodeFullRaw(const std::wstring &path,const DecodeOptions &opt,const std::atomic<int>*gen,int id,
                    std::shared_ptr<ImageData>&out,std::wstring&err,bool lowPriority){
-    return DecodeAttempt(true,path,opt,gen,id,out,err,lowPriority);
+    const auto start=NowMs();
+    auto cancelled=[&](){return opt.cancelled() || (gen && gen->load()!=id);};
+    if(cancelled()){out.reset();err=L"cancelled";return false;}
+    const auto ext=LowerExt(path);
+    const bool compatible=opt.demosaic && opt.tone==1 && (ext==L".nef" || ext==L".cr3");
+    auto system=[&]() {
+        if(!compatible || cancelled()) return false;
+        try { return DevelopAppleRaw(path,opt,out,err); } catch(...) { return false; }
+    };
+    if(opt.preferSystem && system()) return true;
+    if(cancelled()){out.reset();err=L"cancelled";return false;}
+    if(DecodeAttempt(true,path,opt,gen,id,out,err,lowPriority)){
+        if(opt.preferSystem && compatible) out->totalMs=NowMs()-start;
+        return true;
+    }
+    if(!opt.preferSystem && system()){
+        out->totalMs=NowMs()-start;
+        return true;
+    }
+    if(cancelled()) err=L"cancelled";
+    return false;
 }

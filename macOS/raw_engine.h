@@ -19,6 +19,7 @@ struct DecodeOptions {
     const std::atomic<int> *cancel=nullptr;
     bool cancelled() const {return cancel && cancel->load(std::memory_order_relaxed)!=0;}
     bool metal = true;
+    bool preferSystem = false;
     int lockedGain = 0; // 1/1024, zero = automatic
     bool dcp = false;
     bool xtrans = false; // experimental
@@ -67,6 +68,7 @@ struct ImageData {
     bool dualProfile = false;
     bool cfa = false;
     bool metal=false;
+    bool systemRaw=false;
     int quality = -1;      // 实际生效的去马赛克算法（RCD 在 CPU 上回退为 AAHD）
     float sceneGain = 1.0f; // AgX 前的场景线性曝光增益
     int sceneP50Bin = -1;   // 线性亮度中位数所在 bin（0..255）
@@ -74,6 +76,13 @@ struct ImageData {
 
 };
 
+// System demosaicing produces four interleaved linear Rec.2020 components.
+using LinearPixel = uint16_t[4];
+struct LinearRaw {
+    std::unique_ptr<LinearPixel[]> pixels;
+    int width=0, height=0;
+};
+bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw &out);
 bool DecodeFullRaw(const std::wstring &path, const DecodeOptions &opt,
                    const std::atomic<int> *cancelGen, int myGen,
                    std::shared_ptr<ImageData> &out, std::wstring &err,

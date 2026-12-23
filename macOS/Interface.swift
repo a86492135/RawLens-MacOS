@@ -174,6 +174,8 @@ struct Workbench:View {
     }
     var settings:some View {
         Menu{
+            option("优先使用系统 RAW（NEF 和 CR3）",\.systemRaw)
+            Divider()
             option("Metal 加速",\.metal)
             option("去马赛克   D",\.demosaic)
             Menu("去马赛克算法"){
@@ -301,6 +303,17 @@ struct Workbench:View {
                         Image(systemName:"exclamationmark.triangle").font(.largeTitle)
                         Text(f.error);Button("重新读取"){s.select(s.index)}
                     }
+                } else if f.previewOnly {
+                    HStack(spacing:10) {
+                        Label(s.opts.demosaic ? "仅显示相机内嵌预览" : "无可用 CFA 数据  ·  相机内嵌预览",
+                              systemImage:"exclamationmark.triangle").help(f.error)
+                        if s.opts.demosaic {
+                            Button("重试显影"){s.select(s.index)}
+                        } else {
+                            Button("开启显影"){s.change{$0.demosaic=true}}
+                        }
+                    }.font(.callout).padding(10).background(.black.opacity(0.76),in:Capsule())
+                        .frame(maxHeight:.infinity,alignment:.bottom).padding()
                 }
             }else{
                 HStack{ProgressView().controlSize(.small);Text(s.quick==nil ? "正在读取…":"预览 · 正在解码全尺寸…")}

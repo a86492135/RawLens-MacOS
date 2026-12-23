@@ -5,6 +5,7 @@ import ImageIO
 let rawTypes = Set("cr3 cr2 crw arw srf sr2 nef nrw raf rw2 raw rwl orf pef dng 3fr fff iiq mos mrw x3f erf kdc dcr srw rwz mef gpr ari".split(separator:" ").map(String.init))
 let standardTypes = Set(["jpg","jpeg","heic","heif","png","tiff","tif"])
 extension URL {
+    var supportsRawRecovery:Bool { ["nef","cr3"].contains(pathExtension.lowercased()) }
     var isRAW: Bool { rawTypes.contains(pathExtension.lowercased()) }
 }
 
@@ -38,6 +39,11 @@ struct Options: Codable, Equatable {
         let stops:[Double]=[-1,-2.0/3,-1.0/3,0,1.0/3,Self.defaultEV,2.0/3,1]
         return stops.contains(ev) ? stops : (stops+[ev]).sorted()
     }
+    var preferSystemRaw:Bool?
+    var systemRaw:Bool {
+        get {preferSystemRaw == true}
+        set {preferSystemRaw = newValue}
+    }
     var disableLuma:Bool?
     var luma:Bool {
         get {disableLuma != true}
@@ -50,7 +56,7 @@ struct Options: Codable, Equatable {
     }
     var settings: RLSettings {
         RLSettings(metal: metal, demosaic: demosaic, sharpen: sharpen, embedded: embedded,
-                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma, exposureEV: ev, luma: luma)
+                   dcp: dcp, xtrans: xtrans, noise: noise, quality: quality, tone: 1, locked: lock, disableChroma: !chroma, exposureEV: ev, luma: luma, preferSystem: systemRaw)
     }
     static func read() -> Options {
         guard let data = UserDefaults.standard.data(forKey:"options"),
@@ -110,15 +116,20 @@ func thumbnail(_ url:URL,edge:Int) -> CGImage? {
     guard url.isRAW,edge<=464,let reduced=RLReduced(url.path) else{return nil}
     return resized(reduced,edge:edge)
 }
-func embeddedThumbnail(_ url:URL, edge:Int) -> CGImage? {
+func embeddedThumbnail(_ url:URL, edge:Int, embeddedOnly:Bool=false) -> CGImage? {
     var flip:Int32 = 0
     let jpeg = url.isRAW ? RLPreview(url.path,&flip) : nil
     let src = jpeg.flatMap { CGImageSourceCreateWithData($0 as CFData,nil) } ?? CGImageSourceCreateWithURL(url as CFURL,nil)
     guard let src else { return nil }
+    if embeddedOnly && jpeg == nil {
+        // Never promote an unrelated image that has just been renamed to .NEF or .CR3.
+        guard let type=CGImageSourceGetType(src) as String?,
+              ["com.nikon.raw-image","com.canon.cr3-raw-image"].contains(type) else {return nil}
+    }
     let params: [CFString:Any] = [kCGImageSourceThumbnailMaxPixelSize:edge,
         kCGImageSourceCreateThumbnailWithTransform:jpeg == nil,
         kCGImageSourceCreateThumbnailFromImageAlways:jpeg != nil || !url.isRAW,
-        kCGImageSourceCreateThumbnailFromImageIfAbsent:true,
+        kCGImageSourceCreateThumbnailFromImageIfAbsent:!embeddedOnly,
         kCGImageSourceShouldCacheImmediately:true]
     guard let image = CGImageSourceCreateThumbnailAtIndex(src,0,params as CFDictionary) else { return nil }
     guard jpeg != nil, flip>0,flip<8 else {return image}
@@ -129,23 +140,48 @@ private let ciContext = CIContext(options:[.cacheIntermediates:false])
 
 final class Photo {
     var image: CGImage?
+    private(set) var previewOnly=false, systemRaw=false
     var rows = [[String]](), hist = [UInt32]()
     var engine = "", error = ""
     var ms = 0.0, gain: Float = 0
     var cost:Int { (image?.bytesPerRow ?? 0) * (image?.height ?? 0) }
     init(_ url: URL, _ options:Options, request:RLRequest=RLRequest()) {
+        let start = Date()
         if url.isRAW {
             let f = request.decode(url.path,settings:options.settings)
-            image = f.image
-            error = f.error
-            rows = f.rows
-            engine = f.engine
-            ms = f.ms
-            gain = options.demosaic ? f.gain : 0
-            hist = f.bins.withUnsafeBytes { Array($0.bindMemory(to:UInt32.self)) }
+            guard !request.isCancelled else {error="cancelled";return}
+            if let decoded=f.image {
+                image=decoded
+                rows=f.rows
+                systemRaw=f.systemRaw
+                if systemRaw && !rows.contains(where:{$0.first=="相机"}) {
+                    if let src=CGImageSourceCreateWithURL(url as CFURL,nil),
+                       let info=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [String:Any] {
+                        addMetadata(info,url)
+                    }
+                }
+                engine=f.engine
+                ms=f.ms
+                gain=options.demosaic ? f.gain : 0
+                hist=f.bins.withUnsafeBytes {Array($0.bindMemory(to:UInt32.self))}
+                return
+            }
+            error=f.error
+            guard url.supportsRawRecovery,
+                  let preview=embeddedThumbnail(url,edge:12000,embeddedOnly:true),
+                  !request.isCancelled else {return}
+            // A camera preview is usable for culling but is not sensor data.
+            previewOnly=true
+            engine="相机内嵌预览"
+            image=preview
+            if let src=CGImageSourceCreateWithURL(url as CFURL,nil),
+               let info=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [String:Any] {
+                addMetadata(info,url)
+            }
+            sampleHistogram(preview)
+            ms = -start.timeIntervalSinceNow*1000
             return
         }
-        let start = Date()
         guard let src = CGImageSourceCreateWithURL(url as CFURL,nil),
               let info = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [String:Any],
               let w = info["PixelWidth"] as? Int, let h = info["PixelHeight"] as? Int,
@@ -153,6 +189,11 @@ final class Photo {
               let full = thumbnail(url,edge:max(w,h)) else {error="无法读取图片";return}
         image = full
         engine = "ImageIO · "+url.pathExtension.uppercased()
+        addMetadata(info,url)
+        sampleHistogram(full)
+        ms = -start.timeIntervalSinceNow*1000
+    }
+    private func addMetadata(_ info:[String:Any],_ url:URL) {
         let exif = info["{Exif}"] as? [String:Any] ?? [:]
         let tiff = info["{TIFF}"] as? [String:Any] ?? [:]
         for (k,v) in [("相机",tiff["Model"]),("镜头",exif["LensModel"]),("拍摄时间",exif["DateTimeOriginal"]),("ISO",(exif["ISOSpeedRatings"] as? [Int])?.first)] {
@@ -166,6 +207,8 @@ final class Photo {
         if let n=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize {
             rows.append(["大小",ByteCountFormatter.string(fromByteCount:Int64(n),countStyle:.file)])
         }
+    }
+    private func sampleHistogram(_ full:CGImage) {
         if let ctx = CGContext(data:nil,width:512,height:512,bitsPerComponent:8,bytesPerRow:2048,
             space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),let ptr=ctx.data {
             ctx.draw(full,in:CGRect(x:0,y:0,width:512,height:512))
@@ -176,7 +219,6 @@ final class Photo {
                 hist[r]+=1;hist[256+g]+=1;hist[512+b]+=1;hist[768+((r*77+g*150+b*29)>>8)]+=1
             }
         }
-        ms = -start.timeIntervalSinceNow*1000
     }
 }
 
@@ -235,7 +277,7 @@ final class Pipeline {
                 DispatchQueue.main.async {
                     guard let self,self.version==id,let op,!op.isCancelled,self.pending[url]?.op===op else{return}
                     self.pending[url]=nil
-                    if result.image != nil {self.cache.setObject(result,forKey:url as NSURL,cost:result.cost)}
+                    if result.image != nil && !result.previewOnly {self.cache.setObject(result,forKey:url as NSURL,cost:result.cost)}
                     done(url,result)
                 }
             }

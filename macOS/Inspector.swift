@@ -86,11 +86,11 @@ struct Inspector:View {
         HStack(spacing:4){
             badge(data["格式"] ?? s.url?.pathExtension.uppercased() ?? "图像",.cyan)
             if let comp=data["压缩"] {badge(comp,.yellow)}
-            badge(gpu ? "GPU":(s.raw ? "CPU":"ImageIO"),.mint)
+            badge(f.previewOnly ? "内嵌预览" : f.systemRaw ? "系统 RAW" : gpu ? "GPU":(s.raw ? "CPU":"ImageIO"),.mint)
             if let bits=data["位深"]{badge(bits,.white)}
             if let size=data["大小"]{badge(size,.white)}
         }.minimumScaleFactor(0.78)
-        if s.opts.histogram {Histogram(bins:f.hist,raw:s.raw).equatable()}
+        if s.opts.histogram {Histogram(bins:f.hist,raw:s.raw && !f.previewOnly).equatable()}
         section("曝光")
         VStack(spacing:0){
             HStack(spacing:0){value("焦距","scope",data);Divider().frame(height:32);value("光圈","camera.aperture",data)}
@@ -139,7 +139,10 @@ struct Inspector:View {
                 }.font(.system(size:13)).buttonStyle(.plain).padding(.vertical,10)
             }
         }.padding(.horizontal,16).panel(18)
-        if s.raw{
+        if f.previewOnly {
+            Text("当前仅供选片，未显影 RAW。评分和复制仍作用于原片。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        } else if s.raw {
             section("解码耗时")
             VStack(spacing:0){
                 ForEach(["打开","解包","显影","转换","准备与其他"],id:\.self){k in

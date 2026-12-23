@@ -1,7 +1,55 @@
 // RawLens macOS, GPL-3.0-only.
 #import "Bridge.h"
+#import <CoreImage/CoreImage.h>
 #include "raw_engine.h"
 #include "libraw/libraw.h"
+
+// Decode sensor data, never the camera JPEG. Render directly into the
+// 16-bit buffer used by the same AgX path as native LibRaw frames.
+bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw &out) {
+    @autoreleasepool {
+        @try {
+            static CIContext *context;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                context=[CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}];
+            });
+            auto url=[NSURL fileURLWithPath:@(NarrowUtf8(path).c_str())];
+            CIRAWFilter *filter=[CIRAWFilter filterWithImageURL:url];
+            if(!filter || opt.cancelled()) return false;
+            filter.draftModeEnabled=NO;
+            filter.scaleFactor=1;
+            filter.boostAmount=0;
+            // Retain the camera's baseline. Leave one stop of highlight
+            // headroom before AgX metering and the user's exposure offset.
+            filter.exposure=-1;
+            if(filter.isSharpnessSupported) filter.sharpnessAmount=0;
+            if(!opt.chroma && filter.isColorNoiseReductionSupported) filter.colorNoiseReductionAmount=0;
+            if(!opt.luma && filter.isLuminanceNoiseReductionSupported) filter.luminanceNoiseReductionAmount=0;
+            CIImage *image=filter.outputImage;
+            if(!image || opt.cancelled()) return false;
+            CGRect rect=image.extent;
+            auto w=rect.size.width,h=rect.size.height;
+            if(!std::isfinite(w) || !std::isfinite(h) || w<32 || h<32 || w>20000 || h>20000 ||
+               w*h>120000000 || w!=floor(w) || h!=floor(h)) return false;
+            out.width=int(w); out.height=int(h);
+            const size_t count=size_t(w)*size_t(h);
+            out.pixels.reset(new LinearPixel[count]());
+            auto dest=[[CIRenderDestination alloc] initWithBitmapData:out.pixels.get()
+                width:out.width height:out.height bytesPerRow:out.width*sizeof(LinearPixel) format:kCIFormatRGBA16];
+            auto space=CGColorSpaceCreateWithName(kCGColorSpaceLinearITUR_2020);
+            if(!space) return false;
+            dest.colorSpace=space;
+            CGColorSpaceRelease(space);
+            dest.flipped=YES;
+            NSError *error=nil;
+            auto task=[context startTaskToRender:image fromRect:rect toDestination:dest atPoint:CGPointZero error:&error];
+            if(!task || ![task waitUntilCompletedAndReturnError:&error] || error || opt.cancelled()) return false;
+            // A missing platform codec can yield a transparent placeholder.
+            return out.pixels[count/2][3]!=0;
+        } @catch(NSException *exception) { return false; }
+    }
+}
 
 @implementation RLFrame {
 
@@ -21,20 +69,21 @@
     CGColorSpaceRelease(space);CGDataProviderRelease(provider);
     if(!_image){self.error=@"图像创建失败";return;}
     self.ms=d.totalMs; self.gain=d.sceneGain;
-    self.engine=d.metal?(d.quality==90?@"Metal · X-Trans":@"Metal · 边缘导向"):(d.cfa?@"CPU · CFA":@"CPU · LibRaw");
+    self.systemRaw=d.systemRaw;
+    self.engine=d.systemRaw?@"macOS RAW · AgX":d.metal?(d.quality==90?@"Metal · X-Trans":@"Metal · 边缘导向"):(d.cfa?@"CPU · CFA":@"CPU · LibRaw");
     auto rows=[NSMutableArray array];
     for(auto &kv:d.exif.rows){
         auto key=@(NarrowUtf8(kv.first).c_str());
         if([key isEqual:@"文件夹"]||[key isEqual:@"输出尺寸"]||[key isEqual:@"文件"])continue;
         [rows addObject:@[key,@(NarrowUtf8(kv.second).c_str())]];
     }
-    if(!d.metal && !d.cfa){
+    if(!d.metal && !d.cfa && !d.systemRaw){
         NSDictionary *names=@{@0:@"双线性",@2:@"PPG",@3:@"AHD",@4:@"DCB",@11:@"DHT",@12:@"AAHD"};
         [rows addObject:@[@"去马赛克",names[@(d.quality)]?:@"LibRaw"]];
     }
-    [rows addObject:@[@"配置文件",d.externalDcp?@"Adobe Standard":d.dualProfile?@"DNG 双光源":@"相机矩阵"]];
+    [rows addObject:@[@"配置文件",d.systemRaw?@"macOS RAW":d.externalDcp?@"Adobe Standard":d.dualProfile?@"DNG 双光源":@"相机矩阵"]];
     [rows addObject:@[@"打开",[NSString stringWithFormat:@"%.0f ms",d.openMs]]];
-    [rows addObject:@[@"解包",[NSString stringWithFormat:@"%.0f ms",d.unpackMs]]];
+    if(!d.systemRaw) [rows addObject:@[@"解包",[NSString stringWithFormat:@"%.0f ms",d.unpackMs]]];
     [rows addObject:@[@"显影",[NSString stringWithFormat:@"%.0f ms",d.processMs]]];
     [rows addObject:@[@"转换",[NSString stringWithFormat:@"%.0f ms",d.convertMs]]];
     // Include setup, queue waits, EXIF and other work outside timed passes.
@@ -55,12 +104,13 @@
     return self;
 }
 -(void)cancel {_cancelled.store(1);}
+-(BOOL)isCancelled {return _cancelled.load()!=0;}
 -(RLFrame *)decode:(NSString *)path settings:(RLSettings)c {
     RLFrame *f=[RLFrame new];f.rows=@[];f.error=@"";f.engine=@"";f.bins=[NSData data];
     try{
         DecodeOptions o;o.cancel=&_cancelled;o.metal=c.metal;o.demosaic=c.demosaic;o.sharpen=c.sharpen;o.colorMode=c.embedded;
         o.dcp=c.dcp;o.xtrans=c.xtrans;o.noiseReduction=c.noise;o.quality=c.quality;o.tone=c.tone;o.lockedGain=c.locked;o.chroma=!c.disableChroma;
-        o.exposureEV=c.exposureEV;o.luma=c.luma;
+        o.exposureEV=c.exposureEV;o.luma=c.luma;o.preferSystem=c.preferSystem;
         std::shared_ptr<ImageData> data;
         std::wstring err;
         if(DecodeFullRaw(WidenUtf8(path.fileSystemRepresentation),o,&_cancelled,0,data,err)){

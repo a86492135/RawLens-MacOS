@@ -1,4 +1,4 @@
-# RawLens for macOS 2.0.11
+# RawLens for macOS 2.0.12
 
 **macOS 版作者　Jingtian.W**　·　[使用指南](../README.md)　·　[第三方组件](../THIRD_PARTY.md)
 
@@ -20,7 +20,15 @@ bash macOS/Tests/run.sh
 - SwiftUI、AppKit 负责窗口、拖放、快捷键、视口和胶片条，ImageIO 处理常规图片和嵌入式缩略图。Photos.swift 实现限量缓存、预取和独立标记存储，Session.swift 负责目录选择、筛选、复制及系统废纸篓交互。
 - raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
-- 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。其他机身、压缩变体及 CR3、NEF、RAF 尚未做完整回归。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+- 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。NEF 和 CR3 的样片验证见下文，其他机身与压缩变体仍需分别验证。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+
+## 2.0.12 NEF 与 CR3 兼容性
+
+- 原有引擎读取 NEF 或 CR3 失败时，自动尝试 Core Image 的 CIRAWFilter。可在显影设置中反转尝试顺序。CFA 视图要求原始传感器采样，只用 LibRaw。
+- 系统分支使用每张图片独立的 RAW 滤镜和共享 CIContext。系统负责方向、相机配置和去马赛克，输出 16 位线性 Rec.2020，再使用 RawLens 的 AgX、降噪、锐化与全尺寸直方图。LibRaw 专用的去马赛克算法和 DCP 不作用于系统分支。
+- 两种引擎都无法解码时，保留可读取的内嵌预览，并标记当前状态。预览不进入全尺寸缓存，不会覆盖 RAW。机身和压缩支持取决于本机 macOS。
+- CR3 在相机给出的默认裁切框合法、与 Bayer 阵列对齐且只涉及窄边时使用该范围。保留原始行跨度，Metal 和 CPU 采用相同的画幅。
+- 在 M1 Max、macOS 26.7.1 上验证了 Nikon Z8、Z9 的高效率压缩 NEF 以及 Canon EOS R6 Mark II CR3。两张 NEF 均通过系统 RAW 显影。将测试副本的四份内嵌 JPEG 清空后，尺寸与各通道直方图仍一致。CR3 的 Metal、CPU 与系统路径均输出 6000 × 4000。样片不随项目分发。
 
 ## 2.0.11 应用内更新
 
@@ -84,7 +92,7 @@ clang++ -std=c++17 -O3 -I"$lib" Tests/Unpack.cpp "$lib/lib/libraw.a" -lz -o .bui
 可在 macOS 目录执行以下指令复查 CPU 结果。使用旧版静态库编译的基准程序先用 record 写入独立临时目录，再用新版程序和同一输入执行 verify。测试会在本机保存未压缩像素，使用后请清理临时文件。
 
 ```sh
-clang++ -std=c++17 -O3 -fobjc-arc Tests/Benchmark.mm .build/libRawLens.a -framework Foundation -framework CoreGraphics -framework Metal -lz -o .build/bench
+clang++ -std=c++17 -O3 -fobjc-arc Tests/Benchmark.mm .build/libRawLens.a -framework Foundation -framework CoreGraphics -framework Metal -framework CoreImage -lz -o .build/bench
 .build/bench sample.dng .build/reference record
 .build/bench sample.dng .build/reference verify
 ```
