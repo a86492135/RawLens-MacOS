@@ -17,14 +17,19 @@ typedef struct {
 @property(nonatomic) float gain;
 @property(nonatomic) BOOL systemRaw;
 @property(nonatomic) double ms;
+@property(nonatomic, readonly) NSUInteger linearCost;
+@property(nonatomic, readonly) double adjustmentMs;
 @end
 @interface RLRequest : NSObject
 - (void)cancel;
+@property(nonatomic,copy,nullable) void (^onUnpacked)(void);
 @property(nonatomic, readonly) BOOL isCancelled;
+- (nullable RLFrame *)adjust:(RLFrame *)previous exposure:(double)ev;
 - (RLFrame *)decode:(NSString *)path settings:(RLSettings)config;
 @end
 FOUNDATION_EXPORT RLFrame *RLDecode(NSString *path, RLSettings config);
 FOUNDATION_EXPORT NSString *RLMetalStatus(void);
-FOUNDATION_EXPORT NSData * _Nullable RLPreview(NSString *path,int *flip);
+FOUNDATION_EXPORT NSData * _Nullable RLPreview(NSString *path,int *flip,int edge);
+FOUNDATION_EXPORT NSData * _Nullable RLRawXMP(NSString *path);
 FOUNDATION_EXPORT CGImageRef _Nullable RLReduced(NSString *path) CF_RETURNS_RETAINED;
 NS_ASSUME_NONNULL_END

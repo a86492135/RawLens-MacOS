@@ -4,12 +4,33 @@ import SwiftUI
 enum Filter:String,CaseIterable {case all="全部照片",kept="已保留",unkept="未保留",rated="已评分",best="四星及以上"}
 
 final class Session:ObservableObject {
-    let marks=Marks(), pipe=Pipeline(), view=Viewport()
+    let marks:Marks
+    let pipe=Pipeline(),view=Viewport()
+    private let ratingsQueue=OperationQueue()
+    private var scanID=0
+    private var sidecars=[URL:URL]()
+    private(set) var scopes=[MediaScope]()
+    @Published var scope=MediaScope.mixed
+    @Published var scanning=false
+    private var bulkCounts=[Bool:Int]()
+    var bulkCount:Int {bulkCounts[raw,default:0]}
+    var bulkType:String {raw ? "RAW":scope == .jpeg ? "JPG":"常规图片"}
+    init(marks:Marks=Marks()) {
+        self.marks=marks
+        ratingsQueue.maxConcurrentOperationCount=2
+        ratingsQueue.qualityOfService = .utility
+    }
     @Published var opts=Options.read()
     @Published var folder:URL?
     @Published var list=[URL]()
     @Published var index=0
     @Published var current:Photo?
+    @Published private(set) var adjusting=false
+    private var redraw:DispatchWorkItem?
+    private func cancelRedraw(){
+        redraw?.cancel();redraw=nil
+        if adjusting {adjusting=false}
+    }
     @Published var quick:CGImage?
     @Published var filter=Filter.all
     @Published var grid=false
@@ -26,7 +47,7 @@ final class Session:ObservableObject {
     var messageID=0
     var url:URL? {list.indices.contains(index) ? list[index] : nil}
     var mark:Mark {url.map{marks[$0]} ?? Mark()}
-    var raw:Bool {all.first?.isRAW ?? true}
+    var raw:Bool {url?.isRAW ?? false}
     var showWindow:(()->Void)?
     func alert(_ title:String,_ text:String){
         let a=NSAlert();a.messageText=title;a.informativeText=text;a.addButton(withTitle:"好");a.runModal()
@@ -42,7 +63,8 @@ final class Session:ObservableObject {
     }
     func closeFolder(){
         guard !busy else{return}
-        token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);current=nil;quick=nil
+        cancelRedraw();token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);current=nil;quick=nil
+        stopRatings();scopes=[];sidecars=[:];bulkCounts=[:];scope = .mixed
         grid=false;catalog=[];folder=nil;list=[];all=[];count=0;index=0;opts.lock=0
     }
     func choose(){choose(at:folder)}
@@ -50,7 +72,7 @@ final class Session:ObservableObject {
         guard !busy else{return}
         let p=NSOpenPanel()
         p.canChooseDirectories=true;p.canChooseFiles=true;p.allowsMultipleSelection=false
-        p.prompt="打开";p.message="选择一个照片文件夹，或选中一张照片以浏览同目录的同类文件。"
+        p.prompt="打开";p.message="选择一个照片文件夹，或选中一张照片以浏览同目录的所有照片。"
         p.directoryURL=location
         if p.runModal() == .OK,let u=p.url { open(u) }
     }
@@ -68,26 +90,21 @@ final class Session:ObservableObject {
         busy=true
         DispatchQueue.global(qos:.userInitiated).async{
             do{
-                let keys:[URLResourceKey]=[.isRegularFileKey,.isSymbolicLinkKey]
-                let files=try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:keys,options:.skipsHiddenFiles)
-                let catalog=files.filter { f in
-                    guard f.isRAW || standardTypes.contains(f.pathExtension.lowercased()) else{return false}
-                    let meta=try? f.resourceValues(forKeys:Set(keys))
-                    return meta?.isRegularFile==true && meta?.isSymbolicLink==false
-                }.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
-                let raw=selected?.isRAW ?? catalog.contains{$0.isRAW}
-                let images=catalog.filter{$0.isRAW == raw}
+                let files=try FolderFiles(dir)
+                let images=files.images
                 DispatchQueue.main.async{
                     self.busy=false
                     guard !images.isEmpty else {self.alert("没有找到照片","请选择含有 RAW 或常规图片的文件夹。仅读取当前目录。");return}
                     self.pipe.clear();self.view.setZoom(nil,animated:false);self.opts.lock=0
-                    self.grid=false;self.catalog=catalog
+                    self.stopRatings()
+                    self.grid=false;self.catalog=images;self.scope = .mixed
+                    self.scopes=files.scopes;self.sidecars=files.sidecars
                     self.folderVersion+=1;self.folder=dir;self.all=images;self.filter = .all;self.list=images
-                    self.count=images.reduce(0){$0+(self.marks[$1].keep ? 1 : 0)}
+                    self.recount()
                     self.recent=Array(([dir.path]+self.recent.filter{$0 != dir.path}).prefix(4))
                     UserDefaults.standard.set(self.recent,forKey:"recent")
                     self.select(selected.flatMap { path in images.firstIndex{$0.lastPathComponent==path.lastPathComponent} } ?? 0)
-                    if raw && catalog.count>images.count {self.toast("单张模式浏览 RAW，切换到网格可查看全部照片")}
+                    self.scanRatings()
                 }
             }catch{DispatchQueue.main.async{self.busy=false;self.alert("无法读取文件夹",error.localizedDescription)}}
         }
@@ -101,32 +118,133 @@ final class Session:ObservableObject {
         grid=false
         guard item != url else{return}
         view.setZoom(nil,animated:false)
-        // Keep single-image export and removal scoped to the active family.
-        if item.isRAW != raw {
-            all=catalog.filter{$0.isRAW==item.isRAW}
-            count=all.reduce(0){$0+(marks[$1].keep ? 1:0)}
-            folderVersion+=1
-            opts.lock=0
-        }else if let n=list.firstIndex(of:item){select(n);return}
-        refilter(.all,stay:item)
+        if let n=list.firstIndex(of:item){select(n)}
+    }
+    func setScope(_ type:MediaScope){
+        guard !busy,scope != type else{return}
+        let old=url
+        scope=type
+        all=type == .mixed ? catalog : catalog.filter(type.accepts)
+        recount();folderVersion+=1
+        refilter(filter,stay:old)
+    }
+    private func recount(){
+        count=0;bulkCounts=[:]
+        for file in all {
+            if marks[file].keep {count+=1}
+            else {bulkCounts[file.isRAW,default:0]+=1}
+        }
+    }
+    private func stopRatings(){
+        scanID+=1;ratingsQueue.cancelAllOperations()
+        scanning=false;marks.resetRatings()
+    }
+    // Scan on a background queue. Publish batches and prioritize the selected
+    // frame separately so that neither directory size nor ImageIO delays first paint.
+    private func scanRatings(){
+        let links=sidecars,id=scanID,photos=catalog
+        scanning = !photos.isEmpty
+        let op=BlockOperation()
+        op.addExecutionBlock { [weak self,weak op] in
+            var batch=[URL:FileRating]()
+            var last=ProcessInfo.processInfo.systemUptime
+            for (i,key) in photos.enumerated() {
+                guard op?.isCancelled==false else{return}
+                let result=autoreleasepool{FileRating.read(key,sidecar:links[key])}
+                batch[key]=result
+                let final=i+1==photos.count
+                if final || i==7 || batch.count>=128 || ProcessInfo.processInfo.systemUptime-last>0.16 {
+                    let ready=batch
+                    batch.removeAll();last=ProcessInfo.processInfo.systemUptime
+                    DispatchQueue.main.async {
+                        guard let self,id==self.scanID else{return}
+                        self.marks.merge(ready)
+                        if final {self.scanning=false}
+                        if self.filter == .rated || self.filter == .best {
+                            if final || ready.values.contains(where:{$0.stars>0}) { self.refilter(self.filter) }
+                        } else if ready.values.contains(where:{$0.stars>0}) {self.objectWillChange.send()}
+                    }
+                }
+            }
+        }
+        ratingsQueue.addOperation(op)
+    }
+    private func readSelected(_ file:URL){
+        guard marks.ratings[file]==nil else{return}
+        let id=scanID,link=sidecars[file]
+        let work=BlockOperation()
+        work.queuePriority = .veryHigh
+        work.addExecutionBlock { [weak self,weak work] in
+            guard work?.isCancelled==false else{return}
+            let result=autoreleasepool{FileRating.read(file,sidecar:link)}
+            DispatchQueue.main.async {
+                guard let self,id==self.scanID else{return}
+                self.marks.merge([file:result])
+                if self.url==file {self.objectWillChange.send()}
+            }
+        }
+        ratingsQueue.addOperation(work)
     }
     private var direction=1
+    private var frameCost=0
+    private func requestPhotos(_ url:URL,source:Photo?=nil,neighbours:Bool=true){
+        var urls=[url]
+        if neighbours && opts.prefetch {
+            for step in pipe.offsets(frameCost:frameCost) {
+                let i=index+direction*step
+                if list.indices.contains(i){urls.append(list[i])}
+            }
+        }
+        pipe.load(urls,options:opts,source:source) { [weak self] key,result in
+            guard let self,key==self.url else{return}
+            self.pipe.preview.cancelAllOperations()
+            if self.adjusting {
+                self.adjusting=false
+                if result.image==nil || result.previewOnly {
+                    self.toast("本次显影失败  已保留上次画面")
+                    if let previous=self.current?.rendered,previous.canReExpose(as:self.opts) {
+                        self.opts.ev=previous.ev;self.opts.save()
+                    }
+                    return
+                }
+            }
+            if self.current !== result {
+                self.frameCost=result.cost
+                self.current=result;self.quick=nil
+            }
+        }
+    }
+    private func refresh(){
+        cancelRedraw()
+        pipe.clear(resetThumbs:false)
+        guard let url,let current,current.url==url,current.image != nil else {select(index);return}
+        // Retain both the canvas and the inspector until a complete replacement
+        // exists. Never reset zoom or let obsolete work update a different photo.
+        token+=1
+        let id=token
+        adjusting=true
+        let task=DispatchWorkItem { [weak self] in
+            guard let self,self.token==id,self.url==url else{return}
+            self.requestPhotos(url,source:self.current,neighbours:false)
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.23){ [weak self] in
+                guard let self,self.token==id,self.url==url,self.opts.prefetch,
+                      self.adjusting || self.current?.rendered.ev==self.opts.ev else{return}
+                self.requestPhotos(url)
+            }
+        }
+        redraw=task
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.03,execute:task)
+    }
     func select(_ n:Int){
+        cancelRedraw()
         view.cancelInspection()
         token+=1;let id=token
         current=nil;quick=nil;pipe.preview.cancelAllOperations()
         if n != index {direction=n>index ? 1 : -1}
         index=max(0,min(list.count-1,n))
         guard let url else {pipe.load([],options:opts){_,_ in};return}
-        var urls=[url]
-        if opts.prefetch {
-            for i in [index+direction,index-direction] where list.indices.contains(i){ urls.append(list[i]) }
-        }
-        pipe.load(urls,options:opts) { [weak self] key,result in
-            guard let self,key==self.url else{return}
-            self.pipe.preview.cancelAllOperations()
-            self.current=result;self.quick=nil
-        }
+        readSelected(url)
+        requestPhotos(url)
         if current==nil {
             // A cached filmstrip image is already available during most fast scrubs.
             if let small=pipe.small.object(forKey:url as NSURL){
@@ -155,18 +273,61 @@ final class Session:ObservableObject {
             case .best:return marks[key].stars>=4
             }
         }
-        select(old.flatMap{list.firstIndex(of:$0)} ?? min(index,list.count-1))
+        let next=old.flatMap{list.firstIndex(of:$0)} ?? min(index,list.count-1)
+        if list.indices.contains(next),list[next]==old,let current,current.image != nil {
+            index=next
+        }else{select(next)}
     }
-    func edit(_ stars:Int?=nil){
-        guard let url,!busy else{return}
-        var next=mark
-        if let stars {next.stars = next.stars==stars ? 0 : stars} else {next.keep.toggle()}
+    func edit(_ stars:Int?=nil,photo:URL?=nil){
+        guard let file=photo ?? url,!busy else{return}
+        var next=marks[file]
+        if let stars {next.stars = next.stars==stars ? 0:stars} else {next.keep.toggle()}
         do {
-            try marks.set(next,for:url)
-            if stars==nil {count += next.keep ? 1 : -1}
+            try marks.set(next,for:file,ratingEdited:stars != nil)
+            if stars==nil {
+                count += next.keep ? 1 : -1
+                bulkCounts[file.isRAW,default:0] += next.keep ? -1:1
+            }
             objectWillChange.send()
             if filter != .all {refilter(filter)}
         }catch{alert("标记未保存",marks.failure ?? error.localizedDescription)}
+    }
+    func restoreRating(_ file:URL) {
+        guard !busy else{return}
+        do {
+            try marks.restore(file)
+            objectWillChange.send()
+            if filter != .all {refilter(filter)}
+        }catch{alert("标记未保存",marks.failure ?? error.localizedDescription)}
+    }
+    func exportRatings(){
+        guard !busy,!scanning else{toast("请等待读取星级完成");return}
+        let jobs=list.compactMap{ photo -> (URL,Int)? in
+            let n=marks[photo].stars
+            return n>0 || marks.overridden(photo) ? (photo,n):nil
+        }
+        guard !jobs.isEmpty else{toast("当前列表没有可导出的评分");return}
+        let p=NSOpenPanel()
+        p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=true;p.prompt="导出副本"
+        p.message="将当前列表中已评分或已清星的 \(jobs.count) 张照片导出到新文件夹。JPG 副本内嵌星级，其他格式附评分 XMP。原片不变，已有的调色旁车不会复制。"
+        guard p.runModal() == .OK,let parent=p.url else{return}
+        let target=parent.appendingPathComponent("RawLens 评分 "+String(UUID().uuidString.prefix(6)),isDirectory:true)
+        busy=true
+        DispatchQueue.global(qos:.utility).async{
+            var done=0,reason=""
+            do {
+                try FileManager.default.createDirectory(at:target,withIntermediateDirectories:false)
+                for (photo,n) in jobs {
+                    do {try autoreleasepool{try RatingExport.write(photo,stars:n,to:target)};done+=1}
+                    catch {if reason.isEmpty{reason=photo.lastPathComponent+"  "+error.localizedDescription}}
+                }
+            } catch {reason=error.localizedDescription}
+            let total=done,issue=reason
+            DispatchQueue.main.async{
+                self.busy=false
+                self.alert("已导出 \(total) / \(jobs.count) 张评分副本",target.path+(issue.isEmpty ? "":"\n"+issue))
+            }
+        }
     }
     func change(_ modify:(inout Options)->Void){
         var o=opts;modify(&o)
@@ -175,11 +336,11 @@ final class Session:ObservableObject {
         decodedWith.histogram=o.histogram
         decodedWith.prefetch=o.prefetch
         decodedWith.key=o.key
-        let reload=decodedWith != o && raw
+        let reload=decodedWith != o && folder != nil
         let refreshPrefetch=opts.prefetch != o.prefetch
         o.save();opts=o
-        if reload {pipe.clear(resetThumbs:false);select(index)}
-        else if refreshPrefetch {select(index)}
+        if reload {refresh()}
+        else if refreshPrefetch,let url,!adjusting {requestPhotos(url)}
     }
     func lockGain(){
         if opts.lock != 0 {change{$0.lock=0};return}
@@ -188,13 +349,14 @@ final class Session:ObservableObject {
     }
     func trash(bulk:Bool){
         guard !busy,!grid,let url else{return}
+        if bulk && scanning {toast("请等待读取星级完成后再清理");return}
         if bulk && (filter != .all || marks.failure != nil) {toast("请先切换到全部照片并确认标记可读");return}
-        let targets=bulk ? all.filter{!marks[$0].keep} : [url]
+        let targets=bulk ? all.filter{$0.isRAW==raw && !marks[$0].keep} : [url]
         guard !targets.isEmpty else {toast("没有未保留的照片");return}
         let rated=targets.filter{marks[$0].stars>0}.count
         let a=NSAlert();a.alertStyle = .warning
         a.messageText=bulk ? "将 \(targets.count) 张未保留的照片移到废纸篓？":"将「\(url.lastPathComponent)」移到废纸篓？"
-        a.informativeText=(bulk ? "\(folder?.path ?? "")\n\(raw ? "仅 RAW":"仅常规图片")，其中 \(rated) 张已评分。星级和保留标记相互独立。\n" : (mark.keep ? "这张照片已标记为保留。\n":""))+"只移动照片本身，不处理同名旁车文件。无法移到废纸篓时将跳过。"
+        a.informativeText=(bulk ? "\(folder?.path ?? "")\n仅 \(bulkType)，其中 \(rated) 张已评分。星级和保留标记相互独立。\n" : (mark.keep ? "这张照片已标记为保留。\n":""))+"只移动照片本身，不处理同名旁车文件。无法移到废纸篓时将跳过。"
         let cancel=a.addButton(withTitle:"取消");cancel.keyEquivalent="\r"
         let move=a.addButton(withTitle:"移到废纸篓");move.hasDestructiveAction=true
         if bulk {
@@ -217,7 +379,9 @@ final class Session:ObservableObject {
                 self.busy=false; self.pipe.clear(resetThumbs:false)
                 self.catalog.removeAll{removed.contains($0)}
                 self.all.removeAll{removed.contains($0)}
-                self.count=self.all.filter{self.marks[$0].keep}.count
+                self.scopes=MediaScope.allCases.filter{type in type == .mixed || self.catalog.contains(where:type.accepts)}
+                if self.all.isEmpty {self.scope = .mixed;self.all=self.catalog}
+                self.recount()
                 self.refilter(self.filter)
                 if !reason.isEmpty {self.alert("操作已停止","已移动 \(removed.count) 张，其余未处理。\n"+reason)}
                 else {self.toast("已将 \(removed.count) 张照片移到废纸篓")}

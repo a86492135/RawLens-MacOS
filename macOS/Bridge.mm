@@ -2,7 +2,7 @@
 #import "Bridge.h"
 #import <CoreImage/CoreImage.h>
 #include "raw_engine.h"
-#include "libraw/libraw.h"
+#include "ParallelRaw.h"
 
 // Decode sensor data, never the camera JPEG. Render directly into the
 // 16-bit buffer used by the same AgX path as native LibRaw frames.
@@ -54,7 +54,11 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
 @implementation RLFrame {
 
     CGImageRef _image;
+    std::shared_ptr<ImageData> _payload;
 }
+-(std::shared_ptr<ImageData>)payload {return _payload;}
+-(NSUInteger)linearCost {return _payload ? size_t(_payload->w)*_payload->h*8 : 0;}
+-(double)adjustmentMs {return _payload ? _payload->adjustmentMs : 0;}
 -(CGImageRef)image{return _image;}
 -(void)dealloc{if(_image)CGImageRelease(_image);}
 -(void)load:(std::shared_ptr<ImageData>)data {
@@ -68,6 +72,7 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
     _image=CGImageCreate(d.w,d.h,8,32,d.w*4,space,kCGBitmapByteOrder32Little|kCGImageAlphaNoneSkipFirst,provider,nullptr,true,kCGRenderingIntentDefault);
     CGColorSpaceRelease(space);CGDataProviderRelease(provider);
     if(!_image){self.error=@"图像创建失败";return;}
+    if(d.exposureSource) _payload=data;
     self.ms=d.totalMs; self.gain=d.sceneGain;
     self.systemRaw=d.systemRaw;
     self.engine=d.systemRaw?@"macOS RAW · AgX":d.metal?(d.quality==90?@"Metal · X-Trans":@"Metal · 边缘导向"):(d.cfa?@"CPU · CFA":@"CPU · LibRaw");
@@ -105,10 +110,23 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
 }
 -(void)cancel {_cancelled.store(1);}
 -(BOOL)isCancelled {return _cancelled.load()!=0;}
+-(RLFrame *)adjust:(RLFrame *)previous exposure:(double)ev {
+    try {
+        auto data=[previous payload];
+        if (!data || !data->exposureSource || !std::isfinite(ev) || std::abs(ev)>1 || self.isCancelled) return nil;
+        auto next=std::make_shared<ImageData>(*data);
+        DecodeOptions opt;opt.cancel=&_cancelled;opt.exposureEV=ev;
+        if (!MetalReExpose(*next,opt) || self.isCancelled) return nil;
+        RLFrame *f=[RLFrame new]; f.error=@"";
+        [f load:next];
+        return f.image ? f : nil;
+    } catch(...) {return nil;}
+}
 -(RLFrame *)decode:(NSString *)path settings:(RLSettings)c {
     RLFrame *f=[RLFrame new];f.rows=@[];f.error=@"";f.engine=@"";f.bins=[NSData data];
     try{
         DecodeOptions o;o.cancel=&_cancelled;o.metal=c.metal;o.demosaic=c.demosaic;o.sharpen=c.sharpen;o.colorMode=c.embedded;
+        if (auto cb=self.onUnpacked) o.unpacked=[cb](){cb();};
         o.dcp=c.dcp;o.xtrans=c.xtrans;o.noiseReduction=c.noise;o.quality=c.quality;o.tone=c.tone;o.lockedGain=c.locked;o.chroma=!c.disableChroma;
         o.exposureEV=c.exposureEV;o.luma=c.luma;o.preferSystem=c.preferSystem;
         std::shared_ptr<ImageData> data;
@@ -123,10 +141,49 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
 RLFrame *RLDecode(NSString *path,RLSettings c){
     return [[RLRequest new] decode:path settings:c];
 }
-NSData *RLPreview(NSString *path,int *flip){
+NSData *RLRawXMP(NSString *path){
+    // Read only the container, even if macOS has no decoder for this camera.
+    try {
+        auto raw=std::make_unique<LibRaw>();
+        if(raw->open_file(path.fileSystemRepresentation)!=0)return nil;
+        const auto &meta=raw->imgdata.idata;
+        if(!meta.xmpdata || !meta.xmplen || meta.xmplen>8*1024*1024)return nil;
+        auto n=meta.xmplen;
+        while(n && meta.xmpdata[n-1]==0)--n;
+        return n ? [NSData dataWithBytes:meta.xmpdata length:n] : nil;
+    }catch(...){return nil;}
+}
+
+NSData *RLPreview(NSString *path,int *flip,int edge){
     try {
         auto storage=std::make_unique<LibRaw>(); auto &raw=*storage;
-        if(raw.open_file(path.fileSystemRepresentation)!=0||raw.unpack_thumb()!=0)return nil;
+        if(raw.open_file(path.fileSystemRepresentation)!=0)return nil;
+        // Many NEF/CR3 files have a 1620 px preview alongside a 20+ MP JPEG.
+        // Select the smallest suitable image only for transient previews.
+        const auto &items=raw.imgdata.thumbs_list;
+        int index=-1,best=INT_MAX;
+        if(edge>0 && edge<=1900){
+            const int target=std::min(edge,1500);
+            for(int i=0;i<items.thumbcount && i<LIBRAW_THUMBNAIL_MAXCOUNT;++i){
+                const auto &item=items.thumblist[i];
+                int size=std::max(item.twidth,item.theight);
+                if(item.tformat!=LIBRAW_INTERNAL_THUMBNAIL_JPEG || size<target || size>=best
+                   || std::min(item.twidth,item.theight)<target/4 || !item.tlength)continue;
+                index=i; best=size;
+            }
+        }
+        if(index>=0 && raw.unpack_thumb_ex(index)==0){
+            const auto &t=raw.imgdata.thumbnail;
+            if(t.tformat==LIBRAW_THUMBNAIL_JPEG && t.thumb && t.tlength){
+                *flip=raw.imgdata.sizes.flip;
+                return [NSData dataWithBytes:t.thumb length:t.tlength];
+            }
+        }
+        if(index>=0){
+            raw.recycle();
+            if(raw.open_file(path.fileSystemRepresentation)!=0)return nil;
+        }
+        if(raw.unpack_thumb()!=0)return nil;
         auto &t=raw.imgdata.thumbnail;
         *flip=raw.imgdata.sizes.flip;
         if(t.tformat==LIBRAW_THUMBNAIL_JPEG&&t.thumb&&t.tlength)return [NSData dataWithBytes:t.thumb length:t.tlength];
@@ -137,7 +194,7 @@ NSData *RLPreview(NSString *path,int *flip){
 // Last resort for DNGs and other RAWs that have no embedded preview.
 CGImageRef RLReduced(NSString *path) {
     try {
-        auto raw=std::make_unique<LibRaw>();
+        auto raw=std::make_unique<ParallelRaw>();
         auto &p=raw->imgdata.params;
         p.half_size=1;p.use_camera_wb=1;p.user_qual=0;p.output_bps=8;p.output_color=1;
         if(raw->open_file(path.fileSystemRepresentation)||raw->unpack()||raw->dcraw_process())return nullptr;

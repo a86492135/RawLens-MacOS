@@ -2,7 +2,7 @@
 #include "raw_engine.h"
 #include "Detail.h"
 #include "dcp.h"
-#include "libraw/libraw.h"
+#include "ParallelRaw.h"
 #include <dispatch/dispatch.h>
 
 // Each slice owns its output rows and histogram. dispatch_apply_f waits
@@ -1434,13 +1434,15 @@ static void ApplyCfaFilter(LibRaw &raw) {
     });
 }
 
-// Canon includes a thin sensor border beyond the camera's default output.
+// Canon CR3 and Nikon HE can include a thin sensor border beyond the camera's default output.
 // Only trim an in-bounds, Bayer-aligned inset. Keep the original row pitch.
-static void ApplyCanonInset(LibRaw &raw) {
+static void ApplyCameraInset(LibRaw &raw) {
     auto &d = raw.imgdata;
     auto &s = d.sizes;
     const auto crop = s.raw_inset_crops[0];
-    if (d.idata.maker_index != LIBRAW_CAMERAMAKER_Canon || !d.rawdata.raw_image ||
+    const auto compression = d.makernotes.nikon.NEFCompression;
+    const bool he = d.idata.maker_index == LIBRAW_CAMERAMAKER_Nikon && (compression == 13 || compression == 14);
+    if ((!he && d.idata.maker_index != LIBRAW_CAMERAMAKER_Canon) || !d.rawdata.raw_image ||
         d.idata.filters < 1000 || s.width != s.iwidth || s.height != s.iheight ||
         crop.cwidth < 32 || crop.cheight < 32 || crop.cleft < s.left_margin || crop.ctop < s.top_margin ||
         crop.cleft + crop.cwidth > s.left_margin + s.width ||
@@ -1463,7 +1465,7 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
                    bool lowPriority) {
     err.clear();
     out.reset();
-    auto raw = std::make_unique<LibRaw>();
+    auto raw = std::make_unique<ParallelRaw>(opt.cancel);
     auto &P = raw->imgdata.params;
     P.output_bps = 16;
     P.output_color = opt.tone == 1 ? 8 : 1; // linear Rec.2020 before AgX
@@ -1506,7 +1508,8 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
     }
     if (cancelGen && cancelGen->load() != myGen) { err = L"cancelled"; return false; }
 
-    if (LowerExt(path)==L".cr3") ApplyCanonInset(*raw);
+    if (opt.unpacked) opt.unpacked();
+    if (LowerExt(path)==L".cr3" || LowerExt(path)==L".nef") ApplyCameraInset(*raw);
     profile::Correction correction;
     bool external=false;
     if(opt.dcp && opt.tone==1 && opt.demosaic){
@@ -1686,8 +1689,7 @@ bool DecodeFullRaw(const std::wstring &path,const DecodeOptions &opt,const std::
     const auto start=NowMs();
     auto cancelled=[&](){return opt.cancelled() || (gen && gen->load()!=id);};
     if(cancelled()){out.reset();err=L"cancelled";return false;}
-    const auto ext=LowerExt(path);
-    const bool compatible=opt.demosaic && opt.tone==1 && (ext==L".nef" || ext==L".cr3");
+    const bool compatible=opt.demosaic && opt.tone==1;
     auto system=[&]() {
         if(!compatible || cancelled()) return false;
         try { return DevelopAppleRaw(path,opt,out,err); } catch(...) { return false; }

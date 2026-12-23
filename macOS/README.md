@@ -1,4 +1,4 @@
-# RawLens for macOS 2.0.12
+# RawLens for macOS 2.0.14
 
 **macOS 版作者　Jingtian.W**　·　[使用指南](../README.md)　·　[第三方组件](../THIRD_PARTY.md)
 
@@ -18,11 +18,33 @@ bash macOS/Tests/run.sh
 ## 实现与范围
 
 - SwiftUI、AppKit 负责窗口、拖放、快捷键、视口和胶片条，ImageIO 处理常规图片和嵌入式缩略图。Photos.swift 实现限量缓存、预取和独立标记存储，Session.swift 负责目录选择、筛选、复制及系统废纸篓交互。
-- raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。保留项目内的 LibRaw 0.22.3 改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
+- raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。在 LibRaw 0.23.0 Snapshot202611 上保留适用的并行解码改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
 - 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。NEF 和 CR3 的样片验证见下文，其他机身与压缩变体仍需分别验证。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
 
-## 2.0.12 NEF 与 CR3 兼容性
+## 2.0.14 解码与曝光
+
+- 构建会核验 LibRaw 头文件和链接库的 ABI、版本以及 X3F、JPEG、zlib 三个功能位。发布构建使用 `RELEASE=1 bash macOS/build.sh`，先对照 LibRaw 主线提交和 libjpeg-turbo 稳定标签。若有变动，先复核改动、重新构建并使用样片回归。普通构建和用户解码均无需在线检查。可单独运行 `bash macOS/Tests/check-upstream.sh`。
+- 内置库与 macOS RAW 按设定顺序尝试，均失败时仅在能取得相机预览的情况下标明「内嵌预览」。CFA 模式需要传感器数据。GoPro VC-5 及部分 JPEG XL 压缩 DNG 缺少独立的 SDK 实现，结果取决于系统和文件内的预览。
+- ParallelRaw.h 在独立分块上使用 GCD，支持 Nikon HE 三阶段、Canon CRX 最终转换、Fuji 压缩条带及 Panasonic C8 分块。沿用 CRX 分量和 Sony 部分无损 ARW 的并行路径。首次前台解包完成后，有余量的设备可以在显影期间启动相邻张解包。最多同时运行三项全尺寸任务，按帧大小和内存压力调整预取。
+- 在内存许可时，Metal 保留只读线性像素，曝光变动只重做显示映射、后处理和直方图。每帧线性缓存计入 8 字节/像素，另有显示图像 4 字节/像素。切换照片、显影设置变化或取消请求时均检查来源和任务有效性。CPU 显影、系统 RAW 和超出缓存限制的照片会在后台重算。
+- 从 macOS 目录运行 `bash Tests/run.sh 样片.NEF 样片.CR3`。传感器测试比较默认 LibRaw 和 GCD 子类的输出，同时覆盖失效请求、预取取消、曝光输入、星级和混合目录。相机列表条目数包含别名，不代表逐机型实拍验证。
+
+## 2.0.13 内置解码与星级
+
+- 通过 LibRaw 0.22.3 和移植的 Nikon HE 解码器在本地解包。Nikon Z8 和 Z9 的 HE* 样片在不使用系统 RAW 的情况下均输出 5392 × 3592。Canon EOS R6 Mark II CR3 输出 6000 × 4000。三张的传感器采样值均与上游 LibRaw 串行参考输出逐字节一致。
+- 测试使用 M1 Max，在应用中绕过照片缓存，先预热一轮，再分别解码五轮。下表记录完整显影调用的中位数，不含文件夹枚举、快速预览及屏幕绘制。首次加载和不同文件的速度可能不同。
+
+| 样片 | 2.0.12 | 2.0.13 |
+| --- | ---: | ---: |
+| Nikon Z8 NEF | 414 ms | 101 ms |
+| Nikon Z9 NEF | 432 ms | 89 ms |
+| Canon EOS R6 Mark II CR3 | 244 ms | 101 ms |
+
+- 在混合目录，网格、胶片条和单张共享同一筛选列表。批量清理限定于当前格式范围内与当前照片相同的类别，RAW 和常规图片分开计算。导出评分副本按当前列表操作，复制已保留原片按格式范围操作。
+- Ratings.swift 读取 XMP Rating 和常见 EXIF 评分。按完整文件名匹配的旁车优先，同名 RAW 与 JPG 只有 RAW 接受无扩展名的同名旁车。用户在本机的评分优先于文件，清星通过附加注释行保存，保持旧版 TSV 可读。
+
+## 2.0.12 系统解码兼容路径
 
 - 原有引擎读取 NEF 或 CR3 失败时，自动尝试 Core Image 的 CIRAWFilter。可在显影设置中反转尝试顺序。CFA 视图要求原始传感器采样，只用 LibRaw。
 - 系统分支使用每张图片独立的 RAW 滤镜和共享 CIContext。系统负责方向、相机配置和去马赛克，输出 16 位线性 Rec.2020，再使用 RawLens 的 AgX、降噪、锐化与全尺寸直方图。LibRaw 专用的去马赛克算法和 DCP 不作用于系统分支。
@@ -65,8 +87,8 @@ M1 Max，Sony α1 II，8704 × 6144，14 位无损压缩 v2。每张先给两种
 ```sh
 cd macOS
 bash compile.sh
-lib=../third_party/LibRaw-0.22.3
-clang++ -std=c++17 -O3 -I"$lib" Tests/Unpack.cpp "$lib/lib/libraw.a" -lz -o .build/unpack
+lib=../third_party/LibRaw-202611
+clang++ -std=c++17 -O3 -I"$lib" Tests/Unpack.cpp .build/libraw/libraw.a -lz -o .build/unpack
 .build/unpack /path/to/A.ARW /path/to/B.ARW
 ```
 

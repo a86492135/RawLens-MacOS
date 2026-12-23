@@ -112,7 +112,9 @@ struct Inspector:View {
             HStack{
                 Text(f.engine).font(.system(size:12,weight:.medium)).foregroundStyle(.mint)
                 Spacer()
-                Text(String(format:"总计 %.0f ms",f.ms)).font(.system(size:12)).monospacedDigit()
+                let adjustment=f.frame?.adjustmentMs ?? 0
+                Text(adjustment>0 ? String(format:"调曝光 %.0f ms",adjustment) : String(format:"总计 %.0f ms",f.ms))
+                    .font(.system(size:12)).monospacedDigit()
             }.padding(.vertical,14)
             if f.gain>0{
                 Divider()
@@ -127,23 +129,14 @@ struct Inspector:View {
             }
             if f.gain>0{
                 Divider()
-                HStack(spacing:10){
-                    Text("预览曝光").foregroundStyle(.secondary)
-                    Spacer()
-                    Button{ s.change{$0.stepExposure(-1)} }label:{Image(systemName:"minus.circle").frame(width:20,height:22)}
-                        .disabled(s.opts.ev <= -1).help("降低预览曝光  0.10 EV")
-                    Button(Options.evText(s.opts.ev)){s.change{$0.ev=0}}
-                        .monospacedDigit().frame(width:64).help("重置为 0 EV")
-                    Button{ s.change{$0.stepExposure(1)} }label:{Image(systemName:"plus.circle").frame(width:20,height:22)}
-                        .disabled(s.opts.ev>=1).help("提高预览曝光  0.10 EV")
-                }.font(.system(size:13)).buttonStyle(.plain).padding(.vertical,10)
+                ExposureEditor(s:s)
             }
         }.padding(.horizontal,16).panel(18)
         if f.previewOnly {
             Text("当前仅供选片，未显影 RAW。评分和复制仍作用于原片。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         } else if s.raw {
-            section("解码耗时")
+            section("完整解码耗时")
             VStack(spacing:0){
                 ForEach(["打开","解包","显影","转换","准备与其他"],id:\.self){k in
                     if let v=data[k]{row(k,v);Divider()}
@@ -164,22 +157,22 @@ struct Inspector:View {
             Divider()
             VStack(spacing:10){
                 HStack(spacing:4){
-                    Text("评分").font(.system(size:12)).foregroundStyle(.secondary)
+                    RatingMenu(s:s)
                     ForEach(1...5,id:\.self){i in
                         Button{ s.edit(i) } label:{
                             Image(systemName:i<=s.mark.stars ? "star.fill":"star")
                                 .foregroundStyle(i<=s.mark.stars ? Color.yellow:Color.secondary)
                                 .frame(width:23,height:22).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("\(i) 星")
+                        }.buttonStyle(.plain).help("\(i) 星").accessibilityLabel("\(i) 星").accessibilityValue(i<=s.mark.stars ? "已选":"未选")
                     }
                     Spacer()
                     Button(action:s.copyKept){Image(systemName:"square.and.arrow.up")}.disabled(s.count==0).help("复制已保留的原片  ⌘E")
                     Button(action:s.reveal){Image(systemName:"folder")}.help("在访达中显示  ⌘R")
                 }.buttonStyle(.plain)
                 Button{ s.trash(bulk:true) }label:{
-                    Text("清理未保留的照片（\(s.all.count-s.count) 张）…").font(.system(size:12)).foregroundStyle(.red.opacity(0.93))
+                    Text("清理未保留的 \(s.bulkType)（\(s.bulkCount) 张）…").font(.system(size:12)).foregroundStyle(.red.opacity(0.93))
                         .frame(maxWidth:.infinity).frame(height:30).panel(16)
-                }.disabled(s.filter != .all || s.count==s.all.count || s.marks.failure != nil)
+                }.disabled(s.filter != .all || s.bulkCount==0 || s.scanning || s.marks.failure != nil)
                 HStack(spacing:8){
                     Button{ s.edit() }label:{
                         Label(s.mark.keep ? "已保留":"保留图片  "+s.opts.key.uppercased(),systemImage:s.mark.keep ? "checkmark.circle.fill":"checkmark.circle")
@@ -193,5 +186,74 @@ struct Inspector:View {
         }.frame(width:342)
         .background(.ultraThinMaterial).background(GlassLight())
         .overlay(alignment:.leading){Divider()}
+    }
+}
+
+
+// Keep the editor in place when the visible frame and histogram change.
+private struct ExposureEditor:View {
+    @ObservedObject var s:Session
+    private final class Entry:ObservableObject { @Published var value="" }
+    @StateObject private var entry=Entry()
+    @FocusState private var focused:Bool
+
+    private var number:String {String(format:"%+.2f",s.opts.ev)}
+    private func commit(step:Int=0) {
+        let input=focused ? entry.value:number
+        let parsed=input==number ? s.opts.ev:Options.parseExposure(input)
+        focused=false
+        if let parsed {
+            var target=s.opts
+            if parsed != target.ev {target.ev=parsed}
+            if step != 0 {target.stepExposure(step)}
+            if target.ev != s.opts.ev {s.change{$0.ev=target.ev}}
+        } else {
+            s.toast("请输入 −1 到 +1 之间的曝光值")
+        }
+        entry.value=number
+    }
+    private func stepButton(_ sign:Int)->some View {
+        Button{commit(step:sign)}label:{
+            Image(systemName:sign<0 ? "minus.circle":"plus.circle")
+                .font(.system(size:16)).frame(width:24,height:26).contentShape(Rectangle())
+        }
+        .disabled(!focused && (sign<0 ? s.opts.ev <= -1:s.opts.ev>=1))
+        .help(sign<0 ? "降低预览曝光  0.10 EV":"提高预览曝光  0.10 EV")
+    }
+    var body:some View {
+        HStack(spacing:6){
+            Text("预览曝光").foregroundStyle(.secondary)
+            Spacer(minLength:0)
+            if s.adjusting {ProgressView().controlSize(.mini).frame(width:12)}
+            stepButton(-1)
+            HStack(spacing:3){
+                TextField("0.00",text:$entry.value)
+                    .focused($focused).textFieldStyle(.plain)
+                    .monospacedDigit().multilineTextAlignment(.center).frame(width:48)
+                    .accessibilityLabel("预览曝光值")
+                    .onSubmit{commit()}
+                    .onExitCommand{entry.value=number;focused=false}
+                    .onAppear{entry.value=number}
+                    .onChange(of:s.opts.ev){_ in if !focused {entry.value=number}}
+                    .onChange(of:focused){active in
+                        if !active && entry.value != number {
+                            if let n=Options.parseExposure(entry.value) {
+                                if n != s.opts.ev {s.change{$0.ev=n}}
+                            }else{s.toast("请输入 −1 到 +1 之间的曝光值")}
+                            entry.value=number
+                        }
+                    }
+                Text("EV").font(.system(size:11)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal,6).frame(height:26)
+            .background(.black.opacity(0.20),in:RoundedRectangle(cornerRadius:7))
+            .overlay(RoundedRectangle(cornerRadius:7).strokeBorder(focused ? Color.accentColor:Color.white.opacity(0.18)))
+            .help("输入 −1 至 +1 之间的数值  回车确认  Esc 取消")
+            .contextMenu{
+                Button("归零"){entry.value="0";focused=false;s.change{$0.ev=0}}
+                Button("恢复默认曝光"){entry.value="+0.60";focused=false;s.change{$0.ev=Options.defaultEV}}
+            }
+            stepButton(1)
+        }.font(.system(size:13)).buttonStyle(.plain).padding(.vertical,10)
     }
 }

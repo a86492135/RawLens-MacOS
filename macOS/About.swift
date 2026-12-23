@@ -30,7 +30,7 @@ struct AboutRawLens: View {
                 }
                 GridRow {
                     Text("图像处理").foregroundStyle(.secondary)
-                    Text("LibRaw 0.22.3  ·  Metal")
+                    Text("LibRaw 0.23 快照 202611  ·  Metal")
                 }
             }.font(.system(size:13))
             Divider().padding(.vertical,20)
@@ -41,7 +41,7 @@ struct AboutRawLens: View {
                 Spacer()
                 Button("开源许可  ·  GPL-3.0-only"){
                     if let dir=Bundle.main.resourceURL {
-                        let files=["LICENSE","LICENSE.LGPL","LICENSE.CDDL","THIRD_PARTY.md"].map {dir.appendingPathComponent($0)}
+                        let files=["LICENSE","LICENSE.LGPL","LICENSE.CDDL","LICENSE.X3F","LICENSE.libjpeg-turbo.md","README.ijg","THIRD_PARTY.md"].map {dir.appendingPathComponent($0)}
                         NSWorkspace.shared.activateFileViewerSelecting(files)
                     }
                 }.buttonStyle(.plain).help("在访达中查看开源许可和第三方声明")

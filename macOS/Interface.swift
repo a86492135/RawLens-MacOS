@@ -117,18 +117,42 @@ struct Strip:View {
     }
 }
 
+struct RatingMenu:View {
+    @ObservedObject var s:Session
+    var body:some View {
+        Menu {
+            if let u=s.url {
+                let saved=s.marks.ratings[u]
+                if let n=saved?.embedded {Text("原片  \(n) 星")}
+                if let n=saved?.sidecar {Text("XMP  \(n) 星")}
+                Button("清除评分   0"){s.edit(0)}
+                Button("恢复文件评分"){s.restoreRating(u)}.disabled(!s.marks.overridden(u))
+                Divider()
+            }
+            Button("导出评分副本…"){s.exportRatings()}.disabled(s.scanning || s.list.isEmpty)
+        } label: {
+            let u=s.url
+            Text(u.map{s.marks.overridden($0) ? "本机":s.marks.ratings[$0]?.origin ?? "评分"} ?? "评分")
+                .font(.system(size:11,weight:.medium))
+        }.menuStyle(.borderlessButton).fixedSize()
+            .help("评分来源和导出 · 本机评分优先，其次是 XMP 和原片")
+    }
+}
+
 private struct GridRating:View {
     let stars:Int
+    let rate:(Int)->Void
     var body:some View {
-        HStack(spacing:3) {
-            if stars>0 {
-                ForEach(1...5,id:\.self){ i in
-                    Image(systemName:"star.fill")
-                        .foregroundStyle(i<=stars ? Color.yellow:Color.white.opacity(0.16))
-                }
+        HStack(spacing:0) {
+            ForEach(1...5,id:\.self){ i in
+                Button{rate(i)} label:{
+                    Image(systemName:i<=stars ? "star.fill":"star")
+                        .foregroundStyle(i<=stars ? Color.yellow:Color.white.opacity(0.32))
+                        .frame(width:20,height:20).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(i==stars ? "清除评分":"\(i) 星")
+                  .accessibilityLabel("\(i) 星").accessibilityValue(i<=stars ? "已选":"未选")
             }
-        }.font(.system(size:11,weight:.medium)).frame(height:14)
-            .accessibilityElement(children:.ignore).accessibilityLabel(stars>0 ? "\(stars) 星":"未评分")
+        }.font(.system(size:11,weight:.medium))
     }
 }
 struct FolderGrid:View {
@@ -137,8 +161,9 @@ struct FolderGrid:View {
         ScrollViewReader { reader in
             ScrollView{
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:CGFloat(s.tileSize)),spacing:12)],spacing:17){
-                    ForEach(s.catalog,id:\.self){u in
-                        Button{ s.openTile(u) }label:{
+                    ForEach(s.list,id:\.self){u in
+                        VStack(spacing:3){
+                          Button{ s.openTile(u) }label:{
                             VStack(spacing:6){
                                 Color(white:0.078).aspectRatio(1.5,contentMode:.fit)
                                     .overlay{Thumb(url:u,pipe:s.pipe,selected:u==s.url,mark:s.marks[u],tile:true)}
@@ -146,9 +171,14 @@ struct FolderGrid:View {
                                 Text(u.lastPathComponent).font(.system(size:11,weight:.medium))
                                     .foregroundStyle(u==s.url ? .white:Color.secondary)
                                     .lineLimit(1).truncationMode(.middle)
-                                GridRating(stars:s.marks[u].stars)
                             }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).id(u).help(u.lastPathComponent)
+                          }.buttonStyle(.plain).help(u.lastPathComponent)
+                          GridRating(stars:s.marks[u].stars){s.edit($0,photo:u)}
+                        }.id(u).contextMenu {
+                            Button("清除评分"){s.edit(0,photo:u)}
+                            Button("恢复文件评分"){s.restoreRating(u)}.disabled(!s.marks.overridden(u))
+                            Button(s.marks[u].keep ? "取消保留":"保留"){s.edit(photo:u)}
+                        }
                     }
                 }.padding(18)
             }.onAppear{
@@ -157,6 +187,7 @@ struct FolderGrid:View {
                 if let url=s.url {reader.scrollTo(url,anchor:.center)}
             }
         }.background(base)
+            .overlay{if s.list.isEmpty {Text(s.scanning ? "正在读取评分…":"没有符合条件的照片").foregroundStyle(.secondary)}}
     }
 }
 
@@ -174,7 +205,7 @@ struct Workbench:View {
     }
     var settings:some View {
         Menu{
-            option("优先使用系统 RAW（NEF 和 CR3）",\.systemRaw)
+            option("优先使用系统 RAW",\.systemRaw)
             Divider()
             option("Metal 加速",\.metal)
             option("去马赛克   D",\.demosaic)
@@ -217,14 +248,20 @@ struct Workbench:View {
         HStack(spacing:9){
             icon("返回首页","house",s.closeFolder)
             icon("打开照片或文件夹  ⌘O","folder",s.choose)
-            if s.grid {
-                Text(s.folder?.lastPathComponent ?? "").font(.headline).lineLimit(1).truncationMode(.middle)
-                Text("\(s.catalog.count) 张").foregroundStyle(.secondary).monospacedDigit()
-                Spacer()
-            }else{
-            Picker("",selection:Binding(get:{s.filter},set:{s.refilter($0)})){
+            if s.scopes.count>2 {
+                Picker("文件格式",selection:Binding(get:{s.scope},set:{s.setScope($0)})){
+                    ForEach(s.scopes,id:\.self){type in Text(type.rawValue).tag(type)}
+                }.labelsHidden().frame(width:100).help("混合浏览或按文件格式筛选")
+            }
+            Picker("筛选照片",selection:Binding(get:{s.filter},set:{s.refilter($0)})){
                 ForEach(Filter.allCases,id:\.self){f in Text(f.rawValue).tag(f)}
             }.labelsHidden().frame(width:106)
+            if s.scanning {ProgressView().controlSize(.small).help("正在后台读取照片星级")}
+            if s.grid {
+                Text(s.folder?.lastPathComponent ?? "").font(.headline).lineLimit(1).truncationMode(.middle)
+                Text("\(s.list.count) 张").foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+            }else{
             Spacer(minLength:0)
             VStack(spacing:3){
                 Text(s.url?.lastPathComponent ?? "没有照片").font(.headline).lineLimit(1).truncationMode(.middle)
@@ -237,7 +274,7 @@ struct Workbench:View {
                 Label(s.grid ? "单张":"网格",systemImage:s.grid ? "rectangle":"square.grid.2x2")
                     .font(.system(size:12,weight:.medium)).frame(width:67,height:27)
                     .background(s.grid ? accent:Color.white.opacity(0.09),in:Capsule()).contentShape(Capsule())
-            }.buttonStyle(.plain).help(s.grid ? "返回单张  ⌘2 / Esc":"预览整个文件夹  ⌘2")
+            }.buttonStyle(.plain).help(s.grid ? "返回单张  ⌘2 / Esc":"网格预览当前列表  ⌘2")
             if s.grid{
                 Picker("缩略图大小",selection:$s.tileSize){
                     Text("小").tag(112);Text("中").tag(168);Text("大").tag(234)
@@ -272,6 +309,7 @@ struct Workbench:View {
             HStack(spacing:0){ForEach(1...5,id:\.self){i in
                 icon("\(i) 星",i<=s.mark.stars ? "star.fill":"star"){s.edit(i)}.foregroundStyle(i<=s.mark.stars ? Color.yellow:Color.secondary)
             }}
+            RatingMenu(s:s)
             Button {s.edit()} label:{
                 Label(s.mark.keep ? "已保留":"保留",systemImage:s.mark.keep ? "checkmark.circle.fill":"circle").frame(width:78,height:21)
             }.foregroundStyle(s.mark.keep ? accent:.primary).help("保留  \(s.opts.key.uppercased()) / 空格")
@@ -282,7 +320,7 @@ struct Workbench:View {
             Menu{
                 Button("当前照片移到废纸篓…"){s.trash(bulk:false)}
                 Divider()
-                Button("清理未保留的 \(s.all.count-s.count) 张…"){s.trash(bulk:true)}.disabled(s.filter != .all || s.count==s.all.count)
+                Button("清理未保留的 \(s.bulkType)（\(s.bulkCount) 张）…"){s.trash(bulk:true)}.disabled(s.filter != .all || s.bulkCount==0 || s.scanning || s.marks.failure != nil)
             }label:{Image(systemName:"trash").font(.system(size:15))}.menuStyle(.borderlessButton).fixedSize()
         }.padding(.horizontal,16).frame(height:46).background(raised).disabled(s.url==nil)
     }
@@ -296,7 +334,7 @@ struct Workbench:View {
                 if s.index+1<s.list.count {arrow(1)}
             }.padding(.horizontal,12)
             if s.url==nil {
-                VStack {Text("没有符合条件的照片");Button("显示全部"){s.refilter(.all)}}
+                VStack {Text(s.scanning ? "正在读取评分…":"没有符合条件的照片");Button("显示全部"){s.refilter(.all)}}
             }else if let f=s.current {
                 if f.image==nil {
                     VStack(spacing:14){

@@ -10,6 +10,13 @@ class Delegate:NSObject,NSApplicationDelegate {
     var observer:AnyCancellable?
     func applicationWillFinishLaunching(_ notification:Notification){
         // Compile on a worker while AppKit constructs the window and menus.
+        // Bring up ImageIO on a worker, not on the first photo's preview queue.
+        DispatchQueue.global(qos:.utility).async {
+            _ = CGImageSourceCopyTypeIdentifiers()
+            if let icon=Bundle.main.url(forResource:"RawLens",withExtension:"icns") {
+                _ = thumbnail(icon,edge:32)
+            }
+        }
         if s.opts.metal {
             DispatchQueue.global(qos:.userInitiated).async { _ = RLMetalStatus() }
         }
@@ -40,6 +47,8 @@ class Delegate:NSObject,NSApplicationDelegate {
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.flagsChanged]){ [weak self] e in
             guard let self,e.window==self.window,self.window.isKeyWindow,self.window.attachedSheet==nil,NSApp.modalWindow==nil else{return e}
             if e.type == .flagsChanged {self.s.view.modifierChanged();return e}
+            // Digits, +/- and Delete belong to the field editor while typing.
+            if let editor=self.window.firstResponder as? NSTextView,editor.isEditable {return e}
             return self.s.handle(e) ? nil:e
         }
         show()
@@ -78,9 +87,15 @@ class Delegate:NSObject,NSApplicationDelegate {
         f.addItem(withTitle:"打开照片或文件夹…",action:#selector(choose),keyEquivalent:"o").target=self
         f.addItem(withTitle:"在访达中显示",action:#selector(reveal),keyEquivalent:"r").target=self
         f.addItem(withTitle:"复制已保留的原片…",action:#selector(exportPhotos),keyEquivalent:"e").target=self
+        f.addItem(withTitle:"导出评分副本…",action:#selector(exportRatings),keyEquivalent:"").target=self
         f.addItem(withTitle:"关闭文件夹",action:#selector(closeFolder),keyEquivalent:"").target=self
         f.addItem(withTitle:"清除最近记录",action:#selector(clearRecent),keyEquivalent:"").target=self
         f.addItem(withTitle:"关闭窗口",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        let edit=menu("编辑")
+        edit.addItem(withTitle:"剪切",action:#selector(NSText.cut(_:)),keyEquivalent:"x")
+        edit.addItem(withTitle:"拷贝",action:#selector(NSText.copy(_:)),keyEquivalent:"c")
+        edit.addItem(withTitle:"粘贴",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
+        edit.addItem(withTitle:"全选",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         let v=menu("显示")
         v.addItem(withTitle:"切换网格与单张",action:#selector(grid),keyEquivalent:"2").target=self
         v.addItem(withTitle:"适应窗口",action:#selector(fit),keyEquivalent:"0").target=self
@@ -98,6 +113,7 @@ class Delegate:NSObject,NSApplicationDelegate {
     @objc func closeFolder(){s.closeFolder()}
     @objc func choose(){s.choose()}
     @objc func reveal(){s.reveal()}
+    @objc func exportRatings(){if s.folder != nil{s.exportRatings()}}
     @objc func exportPhotos(){s.copyKept()}
     @objc func grid(){s.toggleGrid()}
     @objc func fit(){if !s.grid{s.view.setZoom(nil)}}
@@ -105,7 +121,7 @@ class Delegate:NSObject,NSApplicationDelegate {
     @objc func toggle(){if !s.grid{s.info.toggle()}}
     private lazy var aboutWindow = AboutPanel()
     @objc func about(){aboutWindow.makeKeyAndOrderFront(nil)}
-    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n星级不会自动添加保留标记。")}
+    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n点网格下方的星星可以直接评分。\n在星级菜单可恢复文件评分。星级和保留彼此独立。")}
 }
 let app=NSApplication.shared
 let delegate=Delegate()

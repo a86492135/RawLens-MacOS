@@ -2,13 +2,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
+if [ "${RELEASE:-}" = 1 ]; then bash Tests/check-upstream.sh; fi
 if [ "${FAST:-}" != 1 ]; then bash compile.sh; fi
+bash Tests/check-decoders.sh
 app="${1:-$PWD/dist/RawLens.app}"
 out="$app/Contents"
 res="$out/Resources"
 mkdir -p "$out/MacOS" "$res" .build/Icon.iconset
 cp Info.plist "$out/"
-cp ../LICENSE ../THIRD_PARTY.md ../third_party/LibRaw-0.22.3/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL} "$res/"
+cp ../LICENSE ../THIRD_PARTY.md ../third_party/LibRaw-202611/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL,LICENSE.X3F,UPSTREAM} "$res/"
+cp ../third_party/libjpeg-turbo-3.2.2/README.ijg "$res/"
+cp ../third_party/libjpeg-turbo-3.2.2/LICENSE.md "$res/LICENSE.libjpeg-turbo.md"
+cp ../third_party/libjpeg-turbo-3.2.2/UPSTREAM "$res/UPSTREAM.libjpeg-turbo"
 cat Detail.h Develop.metal > "$res/Develop.metal"
 for i in 16 32 128 256 512;do
   for n in 1 2;do

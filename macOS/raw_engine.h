@@ -3,6 +3,7 @@
 #include "common.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 struct DecodeOptions {
     bool demosaic = true;
@@ -18,6 +19,7 @@ struct DecodeOptions {
     int tone = 1;              // 0=RawLens 场景曲线, 1=AgX（默认）
     const std::atomic<int> *cancel=nullptr;
     bool cancelled() const {return cancel && cancel->load(std::memory_order_relaxed)!=0;}
+    std::function<void()> unpacked;
     bool metal = true;
     bool preferSystem = false;
     int lockedGain = 0; // 1/1024, zero = automatic
@@ -48,7 +50,10 @@ struct ExifInfo {
     std::vector<std::pair<std::wstring, std::wstring>> rows;
 };
 
+struct ExposureSource;
 struct ImageData {
+    std::shared_ptr<ExposureSource> exposureSource;
+    double adjustmentMs = 0;
     int w = 0;
     int h = 0;
     std::vector<uint8_t> bgra;
@@ -75,6 +80,8 @@ struct ImageData {
     double openMs = 0, unpackMs = 0, processMs = 0, convertMs = 0, totalMs = 0;
 
 };
+
+bool MetalReExpose(ImageData &data, const DecodeOptions &opt);
 
 // System demosaicing produces four interleaved linear Rec.2020 components.
 using LinearPixel = uint16_t[4];

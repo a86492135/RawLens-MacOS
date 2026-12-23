@@ -15,7 +15,7 @@ struct Engine {
     std::mutex lock;
     // The command queue is serialized. The green plane is dead by the
     // time display starts, so the same scratch buffer serves both passes.
-    id<MTLBuffer> scratch=nil, linear=nil, curve=nil, agxEncoding=nil, rawEncoding=nil;
+    id<MTLBuffer> scratch=nil, curve=nil, agxEncoding=nil, rawEncoding=nil;
     float lastGain=-1;
     double lastEV=0;
     uint64_t frame=0;
@@ -24,7 +24,7 @@ struct Engine {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),
             dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
                 std::lock_guard<std::mutex> guard(lock);
-                if(ticket==frame){scratch=nil;linear=nil;}
+                if(ticket==frame){scratch=nil;}
             });
     }
     Engine(){
@@ -47,33 +47,47 @@ Engine& engine(){static Engine e;return e;}
 }
 NSString *RLMetalStatus(){return engine().status;}
 
-bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) try {
+// This buffer belongs to a photo, never to the reusable engine scratch.
+// It remains read-only across rapid EV changes and concurrent requests.
+struct ExposureSource {
+    Params params;
+    id<MTLBuffer> linear;
+    float gain;
+    int p50;
+};
+
+static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
+    const auto prior=out.exposureSource;
     Params p{};
-    if(!prepare(raw,opt,p))return false;
+    if(prior) p=prior->params;
+    else if(!raw || !prepare(*raw,opt,p)) return false;
     Engine& e=engine();
     if(!e.ready)return false;
     std::lock_guard<std::mutex> guard(e.lock);
     if(opt.cancelled())return false;
     auto dev=e.device;
-    const auto& s=raw.imgdata.sizes;
-    p.crop[0]=s.raw_pitch/2; p.crop[1]=s.left_margin; p.crop[2]=s.top_margin;
-    size_t count=size_t(p.w)*p.h, bytes=size_t(s.raw_pitch)*s.raw_height;
-    if(p.crop[0]<s.raw_width||bytes>dev.maxBufferLength||count*8>dev.maxBufferLength ||
-       count*20>dev.recommendedMaxWorkingSetSize/2)return false;
+    const size_t count=size_t(p.w)*p.h;
     auto start=std::chrono::steady_clock::now();
     auto allocate=[&](size_t len){return [dev newBufferWithLength:len options:MTLResourceStorageModeShared];};
     auto upload=[&](const void *ptr,size_t len){return [dev newBufferWithBytes:ptr length:len options:MTLResourceStorageModeShared];};
-    id<MTLBuffer> bins=allocate(4096), sensor=upload(raw.imgdata.rawdata.raw_image,bytes);
-    e.recycleLater();
-    if(e.scratch.length!=count*4 || e.linear.length!=count*8){
-        e.scratch=nil;e.linear=nil;
-        e.scratch=[dev newBufferWithLength:count*4 options:MTLResourceStorageModePrivate];
-        e.linear=[dev newBufferWithLength:count*8 options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> bins=allocate(4096), sensor=nil, linear=nil;
+    if(prior) linear=prior->linear;
+    else {
+        const auto& s=raw->imgdata.sizes;
+        p.crop[0]=s.raw_pitch/2; p.crop[1]=s.left_margin; p.crop[2]=s.top_margin;
+        size_t bytes=size_t(s.raw_pitch)*s.raw_height;
+        if(p.crop[0]<s.raw_width||bytes>dev.maxBufferLength||count*8>dev.maxBufferLength ||
+           count*20>dev.recommendedMaxWorkingSetSize/2)return false;
+        sensor=upload(raw->imgdata.rawdata.raw_image,bytes);
+        if(!sensor)return false;
+        linear=[dev newBufferWithLength:count*8 options:MTLResourceStorageModePrivate];
     }
-    id<MTLBuffer> green=e.scratch,linear=e.linear;
-    if(!bins||!sensor||!green||!linear)return false;
+    e.recycleLater();
+    if(e.scratch.length!=count*4)
+        e.scratch=[dev newBufferWithLength:count*4 options:MTLResourceStorageModePrivate];
+    if(!bins||!e.scratch||!linear)return false;
     const uint w=p.flip&4?p.h:p.w,h=p.flip&4?p.w:p.h;
-    id<MTLCommandBuffer> cmd=[e.queue commandBuffer];
+    id<MTLCommandBuffer> cmd=nil;
     auto run=[&](int index,id<MTLBuffer> input,id<MTLBuffer> output,id<MTLBuffer> curve=nil,id<MTLBuffer> encode=nil){
         if(index==0 || index==2 || index==4){
             auto clear=[cmd blitCommandEncoder];
@@ -94,15 +108,19 @@ bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) try {
         [enc endEncoding];
     };
     auto complete=[&](){[cmd commit];[cmd waitUntilCompleted];return cmd.status==MTLCommandBufferStatusCompleted;};
-    if(!p.fixedWhite)run(0,sensor,nil);
-    run(1,sensor,green);run(2,green,linear);
-    if(!complete()||opt.cancelled())return false;
-    sensor=nil;green=nil;
+    if(!prior){
+        cmd=[e.queue commandBuffer];
+        if(!p.fixedWhite)run(0,sensor,nil);
+        run(1,sensor,e.scratch);run(2,e.scratch,linear);
+        if(!complete()||opt.cancelled())return false;
+        sensor=nil;
+    }
     auto mid=std::chrono::steady_clock::now();
     auto hist=static_cast<unsigned*>(bins.contents);
-    float gain=1;int p50=-1;
+    float gain=prior ? prior->gain : 1;
+    int p50=prior ? prior->p50 : -1;
     if(p.tone){
-        gain=opt.lockedGain?opt.lockedGain/1024.f:SceneGainFromHistogram(hist,((p.w+3)/4)*((p.h+3)/4),&p50);
+        if(!prior) gain=opt.lockedGain?opt.lockedGain/1024.f:SceneGainFromHistogram(hist,((p.w+3)/4)*((p.h+3)/4),&p50);
         if(!e.curve || e.lastGain!=gain || e.lastEV!=opt.exposureEV){
             std::vector<float> y;
             BuildAgxYLut(gain,y,opt.exposureEV);
@@ -136,7 +154,24 @@ bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) try {
     memcpy(out.histR,hist,1024);memcpy(out.histG,hist+256,1024);
     memcpy(out.histB,hist+512,1024);memcpy(out.histL,hist+768,1024);
     out.w=w;out.h=h;out.metal=true;out.quality=p.xt?90:91;out.sceneGain=gain;out.sceneP50Bin=p50;
+    if(prior){
+        // Leave original per-stage decode timings intact.
+        out.adjustmentMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        return true;
+    }
+    if(p.tone && count*12<=dev.recommendedMaxWorkingSetSize/5 && count*12<=800000000){
+        auto source=std::make_shared<ExposureSource>();
+        source->params=p;source->linear=linear;source->gain=gain;source->p50=p50;
+        out.exposureSource=std::move(source);
+    }
     out.processMs=std::chrono::duration<double,std::milli>(mid-start).count();
     out.convertMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-mid).count();
     return true;
 }catch(...){return false;}
+
+bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) {
+    return render(&raw,opt,out);
+}
+bool MetalReExpose(ImageData &out,const DecodeOptions &opt) {
+    return out.exposureSource && render(nullptr,opt,out);
+}
