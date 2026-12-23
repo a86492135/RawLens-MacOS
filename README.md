@@ -5,14 +5,20 @@
 <p align="center"><strong>放大看焦点，左右比连拍，一键留下原片。</strong></p>
 <p align="center">macOS 版作者 <strong>Jingtian.W</strong>　·　Apple Silicon　·　macOS 13+</p>
 <p align="center">
-  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.14/RawLens-2.0.14-arm64.dmg"><strong>下载 2.0.14 安装镜像（DMG）</strong></a>
-  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.14">更新记录与校验值</a>
+  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.15/RawLens-2.0.15-arm64.dmg"><strong>下载 2.0.15 安装镜像（DMG）</strong></a>
+  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.15">更新记录与校验值</a>
   　·　<a href="macOS/使用说明.txt">完整使用说明</a>
 </p>
 
 ![单张模式操作示意图。① 切换网格，② 单击要检查的细节，③ 胶片条切换照片，④ 评分和保留。](docs/mac-guide.svg)
 
-## 2.0.14 更新
+## 2.0.15 更新
+
+- **导入 Photoshop**　单张模式点「导入 PS」或按 <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd>，网格中可以右击任意照片选择「用 Photoshop 打开原片」。RAW 交由 Adobe Camera Raw 处理，保留相机原始数据。RawLens 里的预览曝光和锐化不会写入原片。
+- **访达缩略图**　按需请求高清预览。RawLens 只声明支持的照片类型，仍可拖入文件夹，不参与文件夹默认打开程序的选择。
+- **开发者签名**　RawLens.app 和安装镜像均已使用 Developer ID Application 签名，通过 Apple 公证并附有公证票据。
+
+### 上一版主要功能
 
 - **解码与预取**　内置尼康 HE 与 HE* 解码，更新佳能、索尼、富士、松下等 RAW 读取支持。多核 CPU 解包配合 Metal 显影，按内存和温度安排相邻照片预取。
 - **原位调曝光**　点击右栏曝光数字直接输入，回车确认，Esc 取消。调整时保持照片位置、放大倍率和右栏滚动位置。
@@ -24,7 +30,30 @@
 2. **打开一组照片**　从「应用程序」启动 RawLens。把文件夹拖到首页，或点「选择照片或文件夹」。也可以从磁盘、存储卡选择目录。按 <kbd>⌘</kbd> <kbd>O</kbd> 直接打开一张照片。
 3. **等全尺寸显影完成**　主图会先显示预览。等「正在解码全尺寸」提示消失，再判断焦点、噪点和色彩。
 
-应用采用 ad hoc 本地签名，未使用 Developer ID 签名，也未通过 Apple 公证。首次打开可能受到 macOS 限制，请核对发布页的 SHA-256 并确认来源可信。仅支持 Apple 芯片的 Mac。也可以[从源码构建](macOS/README.md)。
+请从本仓库的 Releases 下载，核对发布页的 SHA-256。首次启动时 macOS 可能会询问是否打开从互联网下载的应用。仅支持 Apple 芯片的 Mac。也可以[从源码构建](macOS/README.md)。
+
+<details>
+<summary>校验 2.0.15 安装镜像</summary>
+
+在终端运行下面的命令。如果文件保存在其他目录，请将命令中的路径换成实际位置。
+
+```bash
+shasum -a 256 ~/Downloads/RawLens-2.0.15-arm64.dmg
+```
+
+结果开头的 64 位校验值应与下方一致。
+
+```text
+68ec4462b6712d289d0703dcb12a357188cb1919318e2ba8a418a8dadb1d19d8
+```
+
+</details>
+
+### 访达的缩略图大小不一致怎么办
+
+1. 打开照片文件夹，按 <kbd>⌘</kbd> <kbd>1</kbd> 切换到图标视图，按 <kbd>⌘</kbd> <kbd>J</kbd> 调整「图标大小」并勾选「显示图标预览」。
+2. 若个别 NEF 仍显示很小，在 RawLens 中打开该文件夹，选择「文件 → 请求访达高清缩略图」。操作只针对当前列表，可以从同一菜单停止。不会写入自定义图标，也不会改动照片内容或访达设置。
+3. 高清缩略图由 macOS 快速查看提供，实际显示大小和缓存刷新由访达决定。系统不支持某种 RAW 时，仍可使用 RawLens 的网格浏览。
 
 ## 从一组连拍中挑出清晰的一张
 
