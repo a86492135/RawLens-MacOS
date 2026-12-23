@@ -57,5 +57,49 @@ import AppKit
         let png=Photo(URL(fileURLWithPath:"../docs/RawLens.png"),Options())
         precondition(png.image?.width==256 && png.hist.count==1024)
         print("PASS ImageIO")
+        precondition(URL(fileURLWithPath:"sample.NeF").supportsRawRecovery)
+        precondition(URL(fileURLWithPath:"sample.cR3").supportsRawRecovery)
+        precondition(!sample.supportsRawRecovery && !png.previewOnly)
+        var compatibility=Options()
+        precondition(!compatibility.systemRaw)
+        compatibility.systemRaw=true
+        let stored=try JSONEncoder().encode(compatibility)
+        let roundTrip=try JSONDecoder().decode(Options.self,from:stored)
+        precondition(roundTrip.settings.preferSystem && roundTrip.ev==Options.defaultEV)
+        for suffix in ["NEF","CR3"] {
+            let invalid=dir.appendingPathComponent(UUID().uuidString+"."+suffix)
+            defer {try? FileManager.default.removeItem(at:invalid)}
+            try Data("not a photo".utf8).write(to:invalid)
+            let failed=Photo(invalid,Options())
+            precondition(failed.image==nil && !failed.previewOnly && !failed.error.isEmpty)
+            let aborted=Photo(invalid,compatibility,request:cancelled)
+            precondition(aborted.image==nil && !aborted.previewOnly && aborted.error=="cancelled")
+        }
+        print("PASS NEF/CR3 routing, preferences, invalid input and cancellation")
+        for argument in CommandLine.arguments.dropFirst() {
+            let file=URL(fileURLWithPath:argument)
+            if !file.supportsRawRecovery {continue}
+            let cancelledPhoto=Photo(file,compatibility,request:cancelled)
+            precondition(cancelledPhoto.image == nil && !cancelledPhoto.previewOnly)
+            for system in [false,true] {
+                autoreleasepool {
+                    var settings=Options()
+                    settings.systemRaw=system
+                    let result=Photo(file,settings)
+                    guard let image=result.image else {fatalError(result.error)}
+                    let count=result.previewOnly ? 512*512 : image.width*image.height
+                    precondition(result.hist.count==1024 && result.previewOnly == !result.error.isEmpty)
+                    for c in 0..<4 {
+                        precondition(result.hist[c*256..<(c+1)*256].reduce(0,+)==count)
+                    }
+                    if result.previewOnly {
+                        precondition(!result.systemRaw && result.gain==0)
+                    } else {
+                        precondition(result.gain>0)
+                    }
+                    print("PASS \(file.pathExtension) \(result.engine) \(image.width)×\(image.height)")
+                }
+            }
+        }
     }
 }
