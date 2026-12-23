@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import QuickLookThumbnailing
 
 enum Filter:String,CaseIterable {case all="全部照片",kept="已保留",unkept="未保留",rated="已评分",best="四星及以上"}
 
@@ -63,7 +64,7 @@ final class Session:ObservableObject {
     }
     func closeFolder(){
         guard !busy else{return}
-        cancelRedraw();token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);current=nil;quick=nil
+        cancelFinderPreviews();cancelRedraw();token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);current=nil;quick=nil
         stopRatings();scopes=[];sidecars=[:];bulkCounts=[:];scope = .mixed
         grid=false;catalog=[];folder=nil;list=[];all=[];count=0;index=0;opts.lock=0
     }
@@ -95,7 +96,7 @@ final class Session:ObservableObject {
                 DispatchQueue.main.async{
                     self.busy=false
                     guard !images.isEmpty else {self.alert("没有找到照片","请选择含有 RAW 或常规图片的文件夹。仅读取当前目录。");return}
-                    self.pipe.clear();self.view.setZoom(nil,animated:false);self.opts.lock=0
+                    self.cancelFinderPreviews();self.pipe.clear();self.view.setZoom(nil,animated:false);self.opts.lock=0
                     self.stopRatings()
                     self.grid=false;self.catalog=images;self.scope = .mixed
                     self.scopes=files.scopes;self.sidecars=files.sidecars
@@ -406,6 +407,83 @@ final class Session:ObservableObject {
             DispatchQueue.main.async{
                 self.busy=false
                 self.alert("已复制 \(total) / \(files.count) 张",issue.isEmpty ? target.path : "同名文件不会覆盖。\n"+issue)
+            }
+        }
+    }
+    // Hand off exactly one original. A context-menu target can differ from the active tile.
+    @Published private(set) var openingPS=false
+    func photoshopSource(_ tile:URL?=nil)->URL? {
+        guard !busy,!openingPS,let source=tile ?? url,
+              tile == nil || list.contains(source),
+              source.isFileURL,source.isRAW || standardTypes.contains(source.pathExtension.lowercased()),
+              (try? source.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true,
+              FileManager.default.isReadableFile(atPath:source.path) else {return nil}
+        return source
+    }
+    func openPhotoshop(_ tile:URL?=nil) {
+        guard !busy,!openingPS else{return}
+        guard let source=photoshopSource(tile) else{toast("请选择一张可读取的照片");return}
+        let ws=NSWorkspace.shared
+        guard let app=ws.urlForApplication(withBundleIdentifier:"com.adobe.Photoshop") else{
+            alert("未找到 Photoshop","请先安装并启动一次 Adobe Photoshop，然后再试。")
+            return
+        }
+        openingPS=true
+        let config=NSWorkspace.OpenConfiguration()
+        config.activates=true
+        ws.open([source],withApplicationAt:app,configuration:config){ [weak self] running,error in
+            DispatchQueue.main.async{
+                guard let self else{return}
+                self.openingPS=false
+                if let error {self.alert("Photoshop 无法打开原片",error.localizedDescription)}
+                else if running == nil {self.toast("请检查 Photoshop 是否可以启动")}
+            }
+        }
+    }
+
+    // Quick Look owns the system cache. Never install custom icons, write .DS_Store
+    // or change Finder preferences. Keep at most one request in flight.
+    private var finderRequest:QLThumbnailGenerator.Request?
+    var requestingPreviews:Bool {finderRequest != nil}
+    func cancelFinderPreviews(){
+        if let request=finderRequest {
+            finderRequest=nil
+            QLThumbnailGenerator.shared.cancel(request)
+        }
+    }
+    static func finderPreviewRequest(_ url:URL)->QLThumbnailGenerator.Request {
+        let request=QLThumbnailGenerator.Request(fileAt:url,size:CGSize(width:256,height:256),
+                                                 scale:2,representationTypes:.thumbnail)
+        request.iconMode=true
+        request.minimumDimension=64
+        return request
+    }
+    func finderPreviews(){
+        if finderRequest != nil {cancelFinderPreviews();toast("已停止请求缩略图");return}
+        guard !busy,!list.isEmpty else{toast("请先打开照片文件夹");return}
+        let files=list
+        let panel=NSAlert()
+        panel.messageText="请求高清缩略图"
+        panel.informativeText="通过系统快速查看为当前列表中的 \(files.count) 张照片请求高清缩略图。不会改动原片或访达设置。再次选择本菜单可停止。\n\n如果整个文件夹的图标都偏小，请在访达按 ⌘1 再按 ⌘J，调整「图标大小」并勾选「显示图标预览」。"
+        panel.addButton(withTitle:"开始")
+        panel.addButton(withTitle:"取消")
+        guard panel.runModal() == .alertFirstButtonReturn,list==files else{return}
+        toast("正在请求 \(files.count) 张高清缩略图")
+        requestNext(files,0,0)
+    }
+    private func requestNext(_ files:[URL],_ index:Int,_ succeeded:Int){
+        guard index<files.count else{
+            finderRequest=nil
+            toast("系统已返回 \(succeeded) / \(files.count) 张高清缩略图")
+            return
+        }
+        let request=Self.finderPreviewRequest(files[index])
+        finderRequest=request
+        QLThumbnailGenerator.shared.generateBestRepresentation(for:request){ [weak self,weak request] result,_ in
+            let valid=result?.type == .thumbnail
+            DispatchQueue.main.async{
+                guard let self,let request,self.finderRequest === request else{return}
+                self.requestNext(files,index+1,succeeded+(valid ? 1:0))
             }
         }
     }

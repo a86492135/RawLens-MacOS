@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 
-class Delegate:NSObject,NSApplicationDelegate {
+class Delegate:NSObject,NSApplicationDelegate,NSMenuItemValidation {
     var window:NSWindow!
     let s=Session()
     var monitor:Any?
@@ -85,6 +85,10 @@ class Delegate:NSObject,NSApplicationDelegate {
         a.addItem(withTitle:"退出 RawLens",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let f=menu("文件")
         f.addItem(withTitle:"打开照片或文件夹…",action:#selector(choose),keyEquivalent:"o").target=self
+        let ps=f.addItem(withTitle:"用 Photoshop 打开原片",action:#selector(photoshop),keyEquivalent:"p")
+        ps.target=self
+        ps.keyEquivalentModifierMask=[.command,.shift]
+        f.addItem(withTitle:"请求访达高清缩略图…",action:#selector(finderPreviews),keyEquivalent:"").target=self
         f.addItem(withTitle:"在访达中显示",action:#selector(reveal),keyEquivalent:"r").target=self
         f.addItem(withTitle:"复制已保留的原片…",action:#selector(exportPhotos),keyEquivalent:"e").target=self
         f.addItem(withTitle:"导出评分副本…",action:#selector(exportRatings),keyEquivalent:"").target=self
@@ -112,6 +116,16 @@ class Delegate:NSObject,NSApplicationDelegate {
     @objc func clearRecent(){s.forgetRecent()}
     @objc func closeFolder(){s.closeFolder()}
     @objc func choose(){s.choose()}
+    func validateMenuItem(_ item:NSMenuItem)->Bool {
+        if item.action == #selector(photoshop) {return s.url != nil && !s.openingPS && !s.busy}
+        if item.action == #selector(finderPreviews) {
+            item.title=s.requestingPreviews ? "停止请求访达缩略图":"请求访达高清缩略图…"
+            return s.requestingPreviews || (!s.list.isEmpty && !s.busy)
+        }
+        return true
+    }
+    @objc func photoshop(){s.openPhotoshop()}
+    @objc func finderPreviews(){s.finderPreviews()}
     @objc func reveal(){s.reveal()}
     @objc func exportRatings(){if s.folder != nil{s.exportRatings()}}
     @objc func exportPhotos(){s.copyKept()}
@@ -121,7 +135,7 @@ class Delegate:NSObject,NSApplicationDelegate {
     @objc func toggle(){if !s.grid{s.info.toggle()}}
     private lazy var aboutWindow = AboutPanel()
     @objc func about(){aboutWindow.makeKeyAndOrderFront(nil)}
-    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n点网格下方的星星可以直接评分。\n在星级菜单可恢复文件评分。星级和保留彼此独立。")}
+    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⇧⌘P　用 Photoshop 打开原片\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n点网格下方的星星可以直接评分。\n在星级菜单可恢复文件评分。星级和保留彼此独立。")}
 }
 let app=NSApplication.shared
 let delegate=Delegate()

@@ -3,8 +3,8 @@
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>RawLens</string>
 <key>CFBundleDisplayName</key><string>RawLens</string>
-<key>CFBundleVersion</key><string>10</string>
-<key>CFBundleShortVersionString</key><string>2.0.14</string>
+<key>CFBundleVersion</key><string>11</string>
+<key>CFBundleShortVersionString</key><string>2.0.15</string>
 <key>NSDownloadsFolderUsageDescription</key><string>将你选择下载的 RawLens 安装包保存到下载文件夹</string>
 <key>CFBundleIdentifier</key><string>org.rawlens.mac.desktop</string>
 <key>CFBundleExecutable</key><string>RawLens</string>
@@ -15,9 +15,14 @@
 <key>NSHighResolutionCapable</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
 <key>CFBundleDocumentTypes</key><array><dict>
-<key>CFBundleTypeName</key><string>照片与文件夹</string>
+<key>CFBundleTypeName</key><string>照片</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSHandlerRank</key><string>Alternate</string>
-<key>LSItemContentTypes</key><array><string>public.camera-raw-image</string><string>public.image</string><string>public.folder</string></array>
+<key>LSItemContentTypes</key><array><string>public.camera-raw-image</string><string>public.jpeg</string><string>public.png</string><string>public.tiff</string><string>public.heic</string><string>public.heif</string></array>
+</dict><dict>
+<key>CFBundleTypeName</key><string>照片文件夹</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>None</string>
+<key>LSItemContentTypes</key><array><string>public.folder</string></array>
 </dict></array>
 </dict></plist>

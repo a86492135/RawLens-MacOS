@@ -155,6 +155,20 @@ private struct GridRating:View {
         }.font(.system(size:11,weight:.medium))
     }
 }
+struct PhotoshopButton:View {
+    @ObservedObject var s:Session
+    var body:some View {
+        Button { s.openPhotoshop() } label:{
+            HStack(spacing:5) {
+                Text("Ps").font(.system(size:12,weight:.bold)).foregroundStyle(Color(red:0.25,green:0.76,blue:1))
+                    .frame(width:22,height:22).background(Color(red:0,green:0.11,blue:0.23),in:RoundedRectangle(cornerRadius:5))
+                Text("导入 PS").font(.system(size:12,weight:.medium))
+            }.fixedSize().padding(.trailing,9).padding(.leading,3).padding(.vertical,3)
+                .background(.white.opacity(0.09),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(s.busy || s.url==nil || s.openingPS)
+            .accessibilityLabel("导入 PS").help("用 Photoshop 打开当前原片  ⇧⌘P")
+    }
+}
 struct FolderGrid:View {
     @ObservedObject var s:Session
     var body:some View{
@@ -175,6 +189,8 @@ struct FolderGrid:View {
                           }.buttonStyle(.plain).help(u.lastPathComponent)
                           GridRating(stars:s.marks[u].stars){s.edit($0,photo:u)}
                         }.id(u).contextMenu {
+                            Button("用 Photoshop 打开原片"){s.openPhotoshop(u)}.disabled(s.openingPS || s.busy)
+                            Divider()
                             Button("清除评分"){s.edit(0,photo:u)}
                             Button("恢复文件评分"){s.restoreRating(u)}.disabled(!s.marks.overridden(u))
                             Button(s.marks[u].keep ? "取消保留":"保留"){s.edit(photo:u)}
@@ -314,7 +330,11 @@ struct Workbench:View {
                 Label(s.mark.keep ? "已保留":"保留",systemImage:s.mark.keep ? "checkmark.circle.fill":"circle").frame(width:78,height:21)
             }.foregroundStyle(s.mark.keep ? accent:.primary).help("保留  \(s.opts.key.uppercased()) / 空格")
             Spacer()
-            Text("已保留 \(s.count) 张").foregroundStyle(accent)
+            ViewThatFits(in:.horizontal) {
+                Text("已保留 \(s.count) 张").foregroundStyle(accent).fixedSize()
+                EmptyView()
+            }
+            PhotoshopButton(s:s)
             icon("在访达中显示","folder.badge.magnifyingglass",s.reveal)
             icon("复制已保留的原片","square.and.arrow.up",s.copyKept).disabled(s.count==0)
             Menu{

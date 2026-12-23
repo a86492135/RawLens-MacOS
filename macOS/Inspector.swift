@@ -166,6 +166,7 @@ struct Inspector:View {
                         }.buttonStyle(.plain).help("\(i) 星").accessibilityLabel("\(i) 星").accessibilityValue(i<=s.mark.stars ? "已选":"未选")
                     }
                     Spacer()
+                    PhotoshopButton(s:s)
                     Button(action:s.copyKept){Image(systemName:"square.and.arrow.up")}.disabled(s.count==0).help("复制已保留的原片  ⌘E")
                     Button(action:s.reveal){Image(systemName:"folder")}.help("在访达中显示  ⌘R")
                 }.buttonStyle(.plain)

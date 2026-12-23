@@ -23,6 +23,11 @@ for i in 16 32 128 256 512;do
 done
 python3 pack_icon.py "$res/RawLens.icns"
 swiftc ${EXTRA:-} -swift-version 5 -target arm64-apple-macos13.0 -O -whole-module-optimization -module-cache-path .build/modules -import-objc-header Bridge.h *.swift .build/libRawLens.a -lc++ -lz -framework Metal -framework CoreImage -o "$out/MacOS/RawLens"
-codesign --force -s - --timestamp=none "$app"
+if [ -n "${DEVELOPER_ID_APPLICATION:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$app"
+  codesign -dvvv "$app" 2>&1 | grep '^Authority=Developer ID Application:'
+else
+  codesign --force --options runtime -s - --timestamp=none "$app"
+fi
 codesign --verify --strict --deep "$app"
 echo "$app"

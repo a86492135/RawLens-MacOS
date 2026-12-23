@@ -1,4 +1,4 @@
-# RawLens for macOS 2.0.14
+# RawLens for macOS 2.0.15
 
 **macOS 版作者　Jingtian.W**　·　[使用指南](../README.md)　·　[第三方组件](../THIRD_PARTY.md)
 
@@ -13,7 +13,7 @@ bash macOS/build.sh
 bash macOS/Tests/run.sh
 ```
 
-产物位于 macOS/dist/RawLens.app，使用 ad hoc 本地签名，部署目标 macOS 13.0 arm64。LibRaw 初次构建会从仓库源代码生成静态库，使用系统 zlib。修改 LibRaw 或跨平台切换后，请先执行 bash macOS/libraw.sh 重建。无需 Homebrew、网络、CUDA、Windows SDK 或额外的 Metal 工具链。Metal 计算内核从应用资源运行时编译。测试脚本在 macOS/.build 产生临时文件，可附加自有 Bayer RAW 路径进行解码回归。命令行进程没有 Metal 设备时使用 CPU。可在图形桌面打开样片检查 Metal 和直方图。
+产物位于 macOS/dist/RawLens.app，默认使用 ad hoc 本地签名，部署目标 macOS 13.0 arm64。LibRaw 初次构建会从仓库源代码生成静态库，使用系统 zlib。修改 LibRaw 或跨平台切换后，请先执行 bash macOS/libraw.sh 重建。无需 Homebrew、网络、CUDA、Windows SDK 或额外的 Metal 工具链。Metal 计算内核从应用资源运行时编译。测试脚本在 macOS/.build 产生临时文件，可附加自有 Bayer RAW 路径进行解码回归。命令行进程没有 Metal 设备时使用 CPU。可在图形桌面打开样片检查 Metal 和直方图。
 
 ## 实现与范围
 
@@ -21,6 +21,13 @@ bash macOS/Tests/run.sh
 - raw_engine.cpp、common.cpp、dcp.h 由原项目同名文件适配，复用 src/profile.h。在 LibRaw 0.23.0 Snapshot202611 上保留适用的并行解码改动、曝光统计、AgX（旧曲线只用于兼容测试）、传感器预处理及相机信息。CPU 分支使用 Apple Clang，不依赖 OpenMP，通过 GCD 分段并行处理像素，并合并每段的直方图。
 - Sensor.h 改编自 src/dx_decode.cpp，Develop.metal 改编自 src/develop.hlsl。Metal.mm 调用五个计算内核，校验直方图总量，失败时转 CPU。CR3 解包仍在 CPU 上。DCP 查询 /Library/Application Support/Adobe/CameraRaw/CameraProfiles/Adobe Standard。
 - 颜色、速度与 Windows 版不保证一致。测试包括合成 Bayer DNG 的四种方向、损坏文件、直方图、锁定增益、无 JPEG 预览的缩略图和标记持久化。大图验证包括合成未压缩 DNG 和一张 Sony ILCE-1M2 无损压缩 v2 ARW。NEF 和 CR3 的样片验证见下文，其他机身与压缩变体仍需分别验证。普通图的直方图由缩小采样生成。操作说明见同目录使用说明.txt。
+
+## 2.0.15 系统集成
+
+- 单张模式和网格右键菜单通过 NSWorkspace 将原文件 URL 交给 Adobe Photoshop。不会生成中间 JPEG，也不会把预览参数写入照片。需要本机已安装 Photoshop。
+- 文件夹仅接收拖放。高清缩略图按用户请求串行交给 Quick Look，以 2× 请求 256 点图标。关闭或更换目录时取消请求。系统不支持的格式会计入未返回数量。
+- GitHub 发布版应用使用 Developer ID Application 并经过 Apple 公证。自行构建时可将钥匙串中开发者证书的名称或指纹传给环境变量 `DEVELOPER_ID_APPLICATION`。构建脚本启用 Hardened Runtime 并为开发者签名请求安全时间戳。签名后仍需另行提交公证并附加票据。也可用 Xcode Organizer 的 Direct Distribution 流程导出已公证的应用。
+- 分发前使用 `codesign --verify --deep --strict --check-notarization RawLens.app` 和 `xcrun stapler validate RawLens.app` 核验最终应用。不要把证书私钥、公证凭据或测试照片提交到仓库。
 
 ## 2.0.14 解码与曝光
 
