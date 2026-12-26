@@ -16,6 +16,7 @@
 #include <dispatch/dispatch.h>
 #include <memory>
 #include <atomic>
+#include <mutex>
 #include <algorithm>
 #include <cstdlib>
 #include <vector>
@@ -154,6 +155,7 @@ void LibRaw::sony_ljpeg_load_raw()
       !std::getenv("RAWLENS_SONY_SERIAL")) {
     const int nx=raw_width/512, nt=nx*(raw_height/512);
     const INT64 table=ftell(ifp), fileSize=ifp->size();
+    bool cancelled=false;
     auto parallel=[&]() -> bool {
       if(nt<4 || nt>1024 || table<0 || table+nt*4LL>fileSize)return false;
       std::vector<INT64> logical(nt);
@@ -173,20 +175,55 @@ void LibRaw::sony_ljpeg_load_raw()
       for(int i=0;i<nt;++i)if(off[i+1]-off[i]>cap||off[i+1]-off[i]<32)return false;
       const INT64 length=off[nt]-off[0];
       if(length<=0||length>192LL*1024*1024)return false;
-      std::vector<unsigned char> payload(static_cast<size_t>(length));
-      if(fseek(ifp,off[0],SEEK_SET)||fread(payload.data(),1,length,ifp)!=length)return false;
+      // RawLens macOS 2026-12-26. Stream physical runs of tiles while
+      // other workers decode the previous run. Only the reader touches
+      // ifp. The release/acquire boundary publishes complete tiles, never
+      // partial data. Logical positions still identify disjoint outputs.
+      std::vector<int> destination(nt);
+      for(int k=0;k<nt;++k)
+        destination[std::lower_bound(off.begin(),off.end(),logical[k])-off.begin()]=k;
+      std::unique_ptr<unsigned char[]> payload(new unsigned char[size_t(length)]);
+      if(fseek(ifp,off[0],SEEK_SET))return false;
       const bool fast=!std::getenv("RAWLENS_SONY_LEGACY");
-      std::atomic<int> next{0};
+      std::atomic<int> next{0},ready{0};
       std::atomic<bool> failed{false};
+      std::mutex inputLock;
+      auto ensureTile=[&](int index) -> bool {
+        constexpr int run=12;
+        int available=ready.load(std::memory_order_acquire);
+        if(available==nt || index+run<available)return true;
+        std::unique_lock<std::mutex> lock(inputLock,std::defer_lock);
+        if(index>=available)lock.lock();
+        else if(!lock.try_lock())return true;
+        if(failed.load())return false;
+        int first=ready.load(std::memory_order_relaxed);
+        if(first==nt || (first!=available && index<first))return true;
+        if(callbacks.progress_cb && callbacks.progress_cb(callbacks.progresscb_data,
+              LIBRAW_PROGRESS_LOAD_RAW,first,nt)){
+          cancelled=true;
+          failed=true;
+          return false;
+        }
+        const int end=std::min(nt,std::max(first+run,index+1));
+        const INT64 bytes=off[end]-off[first];
+        if(fread(payload.get()+(off[first]-off[0]),1,bytes,ifp)!=bytes){
+          failed=true;
+          return false;
+        }
+        ready.store(end,std::memory_order_release);
+        return true;
+      };
       auto worker=[&](size_t) {
         try{
           std::vector<unsigned char> scratch;
           auto decoder=std::make_unique<LibRaw>();
           while(!failed.load(std::memory_order_relaxed)){
-            int k=next.fetch_add(1,std::memory_order_relaxed);
-            if(k>=nt)break;
-            auto bound=std::upper_bound(off.begin(),off.end(),logical[k]);
-            LibRaw_buffer_datastream stream(payload.data()+(logical[k]-off[0]),*bound-logical[k]);
+            const int index=next.fetch_add(1,std::memory_order_relaxed);
+            if(index>=nt || !ensureTile(index))break;
+            const int k=destination[index];
+            const auto len=off[index+1]-off[index];
+            auto tile=payload.get()+(off[index]-off[0]);
+            LibRaw_buffer_datastream stream(tile,len);
             struct jhead head={};
             decoder->ifp=&stream;
             try {
@@ -197,12 +234,11 @@ void LibRaw::sony_ljpeg_load_raw()
               else {
                 const int top=k/nx*512,left=k%nx*512;
                 const auto start=stream.tell();
-                const auto len=*bound-logical[k];
                 bool direct=fast && head.psv==1 && head.restart==INT_MAX &&
                     head.huff[0] && head.huff[0]==head.huff[1] &&
                     head.huff[0]==head.huff[2] && head.huff[0]==head.huff[3] &&
                     start>0 && start<len &&
-                    readSonyTile(payload.data()+(logical[k]-off[0])+start,len-start,
+                    readSonyTile(tile+start,len-start,
                                  head.huff[0],head.bits,&RAW(top,left),raw_width,scratch);
                 if(!direct)for(int y=0;y<256;++y){
                   auto src=decoder->ljpeg_row(y,&head);
@@ -229,6 +265,7 @@ void LibRaw::sony_ljpeg_load_raw()
     bool decoded=false;
     checkCancel();
     try { decoded=parallel(); }catch(...){decoded=false;}
+    if(cancelled)throw LIBRAW_EXCEPTION_CANCELLED_BY_CALLBACK;
     checkCancel();
     if(fseek(ifp,table+(decoded?4LL*nt:0),SEEK_SET))throw LIBRAW_EXCEPTION_IO_CORRUPT;
     if(decoded)return;
