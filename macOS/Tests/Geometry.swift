@@ -3,10 +3,22 @@ import AppKit
 @main enum GeometryTest {
     static func main(){
         let center=CGPoint(x:0.5,y:0.5)
+        let burst=CGSize(width:8256,height:5504)
+        for edge in [288,1872] {
+            let short=edge*2/3
+            precondition(PhotoGeometry.temporarySize(CGSize(width:edge,height:short),reference:burst)==burst)
+            let rotated=PhotoGeometry.temporarySize(CGSize(width:short,height:edge),reference:burst)
+            precondition(rotated.width==burst.height && rotated.height==burst.width)
+        }
         var n=0
         for scale:CGFloat in [1,2]{
             for pixels in [CGSize(width:8256,height:5504),CGSize(width:4000,height:6000),CGSize(width:200,height:125)]{
                 let g=PhotoGeometry(size:CGSize(width:992,height:701),image:pixels,backing:scale)
+                let focusBox=g.focusRect(CGRect(x:0.1,y:0.25,width:0.2,height:0.1),scale:0.5)
+                precondition(abs(focusBox.midX-0.2*pixels.width)<1e-6 && abs(focusBox.midY-0.7*pixels.height)<1e-6)
+                precondition(abs(focusBox.width-0.2*pixels.width)<1e-6 && abs(focusBox.height-0.1*pixels.height)<1e-6)
+                let point=g.focusRect(CGRect(origin:center,size:.zero),scale:0.5)
+                precondition(point.width==40 && point.height==40)
                 let r=g.rect(nil,center)
                 let target=g.inspectionZoom
                 precondition(g.limit(target)==target)

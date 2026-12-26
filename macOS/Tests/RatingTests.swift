@@ -22,6 +22,8 @@ import ImageIO
         precondition(CGImageDestinationFinalize(out))
         try fm.copyItem(at:jpg1,to:jpg2)
         let plain=try FolderFiles(jpg)
+        let tally=try FolderFiles(jpg,marks:[jpg1.path:Mark(stars:0,keep:true)])
+        precondition(tally.kept==1 && tally.remaining==[false:1])
         precondition(plain.images.count==2 && plain.images.allSatisfy{$0.isJPEG})
         try RatingExport.write(jpg1,stars:3,to:mix)
         let jpeg=mix.appendingPathComponent(jpg1.lastPathComponent)
@@ -37,7 +39,11 @@ import ImageIO
                 </rdf:RDF></x:xmpmeta>
                 """.utf8)
         }
+        let memo=CameraMetadataCache()
+        try packet(1).write(to:sidecar)
+        precondition(memo.read(raw,sidecar:sidecar).stars==1)
         try packet(5).write(to:sidecar)
+        precondition(memo.read(raw,sidecar:sidecar).stars==5)
         try fm.createSymbolicLink(at:mix.appendingPathComponent("symlink.jpg"),withDestinationURL:jpeg)
         let pairs=try FolderFiles(mix)
         precondition(pairs.images.count==2 && pairs.scopes==[.mixed,.raw,.jpeg])
