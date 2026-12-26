@@ -5,12 +5,26 @@
 <p align="center"><strong>放大看焦点，左右比连拍，一键留下原片。</strong></p>
 <p align="center">macOS 版作者 <strong>Jingtian.W</strong>　·　Apple Silicon　·　macOS 13+</p>
 <p align="center">
-  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.17/RawLens-2.0.17-arm64.dmg"><strong>下载 2.0.17 安装镜像（DMG）</strong></a>
-  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.17">更新记录与校验值</a>
+  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.19/RawLens-2.0.19-arm64.dmg"><strong>下载 2.0.19 安装镜像（DMG）</strong></a>
+  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.19">更新记录与校验值</a>
   　·　<a href="macOS/使用说明.txt">完整使用说明</a>
 </p>
 
 ![单张模式操作示意图。① 切换网格，② 单击要检查的细节，③ 胶片条切换照片，④ 评分和保留。](docs/mac-guide.svg)
+
+## 2.0.19 更新
+
+正式版包含 2.0.18 的对焦点与解包优化。适用于 Apple 芯片 Mac，系统要求 macOS 13 或更高版本。应用已使用 Developer ID Application 签名并通过 Apple 公证，公证票据已附在应用内。
+
+- **快速浏览**　网格复用可见行，拖动滚动条时先显示小预览，停下后补高清缩略图。含小尺寸预览的 Sony ARW 优先读取第二个图像目录。
+- **一键拷卡**　点照片左上角圆圈保留，星级独立。网格按 **⌘E** 或点「一键拷卡」，选保存位置，输入新文件夹名称，确认后复制本目录中所有已保留原片。按钮显示实际复制数，筛选隐藏的照片也计入。不会覆盖同名文件夹。
+- **单张显影**　改进了 Metal 线性降噪与斜线细节处理。按 **P** 使用本机兼容的 Adobe Standard DCP，右栏可查看实际使用的配置文件和引擎。软件不附带 Adobe 配置文件。
+
+## 2.0.18 更新
+
+单张预览默认显示相机记录的对焦点，按 **⌘J** 开关，按 **⇧⌘J** 放大到对焦位置。已经手动设置过的开关保持原样。请结合全尺寸细节判断清晰度。
+
+优化了索尼无损 ARW 的分批读取和解包。连续切换时只加载可见胶片条附近的缩略图，合并缓存命中时的画面更新。919 张实卡 ARW 解包中位数由 130.9 ms 降至 81.9 ms。具体条件与限制见[性能复测](macOS/README.md)。
 
 ## 2.0.17 更新
 
@@ -20,7 +34,7 @@
 
 本分支的 Mac 首页使用原创生成的日照金山背景，支持从磁盘、存储卡和最近打开的目录开始选片。大目录分批读取星级，网格和胶片条共享缩略图，按住方向键时优先显示当前选择。停止切换后恢复高分辨率显影和相邻照片预取。
 
-本次发布的 RawLens.app 已使用 Developer ID Application 签名并通过 Apple 公证，公证票据已附在应用内。安装镜像可按下方 SHA-256 校验。详见[性能测试和构建说明](macOS/README.md)。
+安装镜像可按下方 SHA-256 校验。详见[性能测试和构建说明](macOS/README.md)。
 
 ## 2.0.15 更新
 
@@ -43,18 +57,18 @@
 请从本仓库的 Releases 下载，核对发布页的 SHA-256。首次启动时 macOS 可能会询问是否打开从互联网下载的应用。仅支持 Apple 芯片的 Mac。也可以[从源码构建](macOS/README.md)。
 
 <details>
-<summary>校验 2.0.17 安装镜像</summary>
+<summary>校验 2.0.19 安装镜像</summary>
 
 在终端运行下面的命令。如果文件保存在其他目录，请将命令中的路径换成实际位置。
 
 ```bash
-shasum -a 256 ~/Downloads/RawLens-2.0.17-arm64.dmg
+shasum -a 256 ~/Downloads/RawLens-2.0.19-arm64.dmg
 ```
 
 结果开头的 64 位校验值应与下方一致。
 
 ```text
-cb003f53bc81805993a230191f1ff187f66d4f034882c2706278397c31a621b5
+9f44c692680a103caa0f5b7d660b365dd5e81e6e781a923b140586a73e42ad48
 ```
 
 </details>
@@ -114,7 +128,7 @@ cb003f53bc81805993a230191f1ff187f66d4f034882c2706278397c31a621b5
 
 原片评分自动读取。同名 RAW 和 JPG 独立打星。本机修改优先于 XMP 旁车和原片。网格下方可直接点星，右键可恢复文件评分。单张时点星级来源菜单也可恢复。标记保存在本机 <code>~/Library/Application Support/RawLens/rawlens_tags.tsv</code>，按完整路径匹配。移动或重命名文件可能影响匹配。
 
-「文件 → 导出评分副本」只导出当前列表的已评分或已清星照片。JPG 副本内嵌评分，其他格式生成原文件副本与独立的评分 XMP，不改动原片和现有旁车。外部软件能否读取取决于其文件格式支持。⌘E 仍按格式范围复制已保留原片。
+「文件 → 导出评分副本」只导出当前列表的已评分或已清星照片。JPG 副本内嵌评分，其他格式生成原文件副本与独立的评分 XMP，不改动原片和现有旁车。外部软件能否读取取决于其文件格式支持。单张模式的 ⌘E 按当前格式范围复制，网格模式的 ⌘E 拷贝当前目录下全部已保留原片。
 
 </details>
 
