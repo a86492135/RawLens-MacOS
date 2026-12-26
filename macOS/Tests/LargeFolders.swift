@@ -71,6 +71,20 @@ import ImageIO
         defer{try? fm.removeItem(at:root)}
         try fm.createDirectory(at:single,withIntermediateDirectories:true)
         try checkHeader(root)
+        for count in [0,1,900,1300,50_000] {
+            for size in [112,168,234] {
+                let grid=GridLayout(width:1512,minimum:size,count:count)
+                for fraction in [0.0,0.99,0.1,0.86,0.03,0.5,1.0] {
+                    let view=CGRect(x:0,y:max(0,grid.height-830)*fraction,width:1512,height:830)
+                    let window=grid.range(view,extra:1)
+                    precondition(window.upperBound<=count && window.count<130)
+                    if count>0 && fraction==1 {precondition(window.contains(count-1))}
+                    if count>0 && fraction==0 {precondition(window.contains(0))}
+                    for i in grid.range(view) {precondition(window.contains(i))}
+                }
+            }
+        }
+        print("PASS constant-size viewport across 0…50,000 photos")
         let seed=root.appendingPathComponent("test.jpg")
         let icon=URL(fileURLWithPath:"../docs/RawLens.png")
         let source=CGImageSourceCreateWithURL(icon as CFURL,nil)!
@@ -84,16 +98,51 @@ import ImageIO
         }
         let defaults=UserDefaults.standard,prior=defaults.object(forKey:"recent")
         defer{defaults.set(prior,forKey:"recent")}
+        let priorFocus=defaults.object(forKey:"showCameraFocus")
+        defer{defaults.set(priorFocus,forKey:"showCameraFocus")}
+        defaults.removeObject(forKey:"showCameraFocus")
         let s=Session(marks:Marks(file:root.appendingPathComponent("test.tsv")))
+        precondition(s.showFocus)
         s.opts.prefetch=false
         s.open(large)
         wait{!s.busy}
+        s.toggleFocus()
+        precondition(!s.showFocus && !Session(marks:s.marks).showFocus)
+        s.toggleFocus()
+        precondition(s.showFocus && Session(marks:s.marks).showFocus)
+        print("PASS camera focus enabled by default and manual changes saved")
         precondition(s.list.count==1300 && s.list[9].lastPathComponent=="file10.jpg")
         s.toggleGrid()
         s.refilter(.best)
         wait{!s.scanning}
         precondition(s.list.count==260 && s.marks.ratings.count==1300)
         precondition(s.list.allSatisfy{s.marks[$0].stars==4})
+        s.refilter(.all)
+        let saved=[s.list[0],s.list[4]]
+        s.edit(photo:saved[0]);s.edit(photo:saved[1])
+        s.refilter(.best)
+        precondition(s.keptInFolder==2 && s.cardFiles==saved && !s.list.contains(saved[0]))
+        let alias=root.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at:alias,withDestinationURL:large)
+        for bad in ["", " ", ".", "..", "../escape", "a:b","a/b", "large"] {
+            precondition((try? CardCopy.target(in:root,name:bad))==nil)
+        }
+        for bad in [large,alias] {
+            precondition((try? CardCopy.destination(bad,source:large))==nil)
+        }
+        var progress=[Int]()
+        let target=try CardCopy.run(s.cardFiles,source:large,parent:root,name:"航展 01"){progress.append($0)}
+        let names=try fm.contentsOfDirectory(atPath:target.path)
+        precondition(progress==[1,2] && Set(names)==Set(saved.map(\.lastPathComponent)))
+        precondition((try? CardCopy.run(saved,source:large,parent:root,name:"航展 01"){_ in})==nil)
+        for file in saved {
+            precondition(fm.contentsEqual(atPath:file.path,andPath:target.appendingPathComponent(file.lastPathComponent).path))
+        }
+        let missing=large.appendingPathComponent("missing.jpg")
+        precondition((try? CardCopy.run([saved[0],missing],source:large,parent:root,name:"partial"){_ in})==nil)
+        let partial=try fm.contentsOfDirectory(atPath:root.appendingPathComponent("partial").path)
+        precondition(partial==[saved[0].lastPathComponent])
+        print("PASS kept-only copy, hidden selection, original bytes, names, source aliases, collisions and interruption")
         s.refilter(.all)
         s.openTile(s.list[2])
         for i in 3..<150 {s.select(i)}

@@ -38,6 +38,8 @@ static void checkDetail(NSString* path,RLSettings s) {
     assert(detailDelta(92,60,92,92,92,78,9,true)>0);
     assert(detailDelta(93,92,92,92,92,78,9,true)<0);
     // Continuous 1 px detail survives; an unsupported speck is not sharpened.
+    assert(textureDelta(108,92,92,92,92,108,92,92,108,78,9,true)>0);
+    assert(textureDelta(108,92,92,92,92,92,108,108,92,78,9,true)>0);
     assert(textureDelta(108,108,108,92,92,92,92,92,92,78,9,true)>0);
     assert(textureDelta(76,92,92,76,76,92,92,92,92,78,9,true)<0);
     assert(textureDelta(100,92,92,92,92,92,92,92,92,78,9,true)<=0);

@@ -2,6 +2,18 @@ import AppKit
 
 @main enum GeometryTest {
     static func main(){
+        for count in [0,1,8,919,1300,10000] {
+            for width:CGFloat in [1, 113, 445, 912, 4096] {
+                let strip=FilmstripLayout(count:count,width:width)
+                for i in 0..<count {
+                    let visible=strip.visible(at:strip.centered(on:i))
+                    precondition(visible.contains(i) && visible.count <= Int(ceil(width/113))+5)
+                }
+                precondition(strip.visible(at:-100).lowerBound==0)
+                precondition(strip.visible(at:strip.total+200).upperBound==count)
+            }
+        }
+        print("PASS bounded filmstrip, 0...10000 files, first/last, overscroll and resizing")
         let center=CGPoint(x:0.5,y:0.5)
         let burst=CGSize(width:8256,height:5504)
         for edge in [288,1872] {
