@@ -22,7 +22,34 @@
  * фотографическая яркость между ними 1 стоп. дистанция всегда >=1
  */
 
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+#include <dispatch/dispatch.h>
+#endif
 #include "../../internal/dmp_include.h"
+
+// RawLens macOS, 2026-12-26. Dispatch only independent Bayer rows or
+// checkerboard passes. Each apply completes before the next phase reads
+// its output. Keep hot-pixel suppression and in-place, all-pixel direction
+// refinements in their original order because they read mutable neighbours.
+template<class Row> static void dht_rows(int height, Row row)
+{
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  if (height >= 128)
+  {
+    struct Context { int height; Row &run; } context{height, row};
+    dispatch_apply_f((height + 31) / 32, DISPATCH_APPLY_AUTO, &context,
+                     [](void *ptr, size_t stripe) {
+      auto &c = *static_cast<Context *>(ptr);
+      const int end = MIN(int(stripe * 32 + 32), c.height);
+      for (int i = int(stripe * 32); i < end; ++i) c.run(i);
+    });
+    return;
+  }
+#elif defined(LIBRAW_USE_OPENMP)
+#pragma omp parallel for schedule(guided)
+#endif
+  for (int i = 0; i < height; ++i) row(i);
+}
 
 static inline float calc_dist(float c1, float c2)
 {
@@ -422,13 +449,7 @@ void DHT::restore_hots()
 
 void DHT::make_diag_dirs()
 {
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    make_diag_dline(i);
-  }
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { make_diag_dline(i); });
 //#if defined(LIBRAW_USE_OPENMP)
 //#pragma omp parallel for schedule(guided)
 //#endif
@@ -452,27 +473,9 @@ void DHT::make_diag_dirs()
 
 void DHT::make_hv_dirs()
 {
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    make_hv_dline(i);
-  }
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    refine_hv_dirs(i, i & 1);
-  }
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    refine_hv_dirs(i, (i & 1) ^ 1);
-  }
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { make_hv_dline(i); });
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { refine_hv_dirs(i, i & 1); });
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { refine_hv_dirs(i, (i & 1) ^ 1); });
 #if defined(LIBRAW_USE_OPENMP)
 #pragma omp parallel for schedule(guided)
 #endif
@@ -688,13 +691,7 @@ void DHT::refine_idiag_dirs(int i)
  */
 void DHT::make_greens()
 {
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    make_gline(i);
-  }
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { make_gline(i); });
 }
 
 void DHT::make_gline(int i)
@@ -954,22 +951,8 @@ void DHT::make_rbhv(int i)
 
 void DHT::make_rb()
 {
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp barrier
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    make_rbdiag(i);
-  }
-#if defined(LIBRAW_USE_OPENMP)
-#pragma omp barrier
-#pragma omp parallel for schedule(guided)
-#endif
-  for (int i = 0; i < libraw.imgdata.sizes.iheight; ++i)
-  {
-    make_rbhv(i);
-  }
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { make_rbdiag(i); });
+  dht_rows(libraw.imgdata.sizes.iheight, [this](int i) { make_rbhv(i); });
 }
 
 /*
@@ -1021,13 +1004,31 @@ void LibRaw::dht_interpolate()
 		return;
 	}
   DHT dht(*this);
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  RUN_CALLBACK(LIBRAW_PROGRESS_INTERPOLATE, 0, 6);
+#endif
   dht.hide_hots();
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  RUN_CALLBACK(LIBRAW_PROGRESS_INTERPOLATE, 1, 6);
+#endif
   dht.make_hv_dirs();
   //	dht.illustrate_dirs();
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  RUN_CALLBACK(LIBRAW_PROGRESS_INTERPOLATE, 2, 6);
+#endif
   dht.make_greens();
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  RUN_CALLBACK(LIBRAW_PROGRESS_INTERPOLATE, 3, 6);
+#endif
   dht.make_diag_dirs();
   //	dht.illustrate_dirs();
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  RUN_CALLBACK(LIBRAW_PROGRESS_INTERPOLATE, 4, 6);
+#endif
   dht.make_rb();
+#if defined(__APPLE__) && defined(RAWLENS_MAC_DECODERS)
+  RUN_CALLBACK(LIBRAW_PROGRESS_INTERPOLATE, 5, 6);
+#endif
   dht.restore_hots();
   dht.copy_to_image();
 }
