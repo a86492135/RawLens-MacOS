@@ -10,6 +10,7 @@ out="$app/Contents"
 res="$out/Resources"
 mkdir -p "$out/MacOS" "$res" .build/Icon.iconset
 cp Info.plist "$out/"
+cp Sunrise.png "$res/"
 cp ../LICENSE ../THIRD_PARTY.md ../third_party/LibRaw-202611/{COPYRIGHT,LICENSE.LGPL,LICENSE.CDDL,LICENSE.X3F,UPSTREAM} "$res/"
 cp ../third_party/libjpeg-turbo-3.2.2/README.ijg "$res/"
 cp ../third_party/libjpeg-turbo-3.2.2/LICENSE.md "$res/LICENSE.libjpeg-turbo.md"

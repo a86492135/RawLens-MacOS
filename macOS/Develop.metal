@@ -243,7 +243,9 @@ kernel void displayRAW(constant Frame& f [[buffer(0)]],device const ushort4* pla
 int luma(int3 c){return (77*c.r+150*c.g+29*c.b)>>8;}
 kernel void finishRAW(constant Frame& f [[buffer(0)]],device const uchar4* plane [[buffer(1)]],
         device uchar4* target [[buffer(2)]],device atomic_uint* hist [[buffer(3)]],
+        device uchar4* fit [[buffer(4)]],constant uint& makeFit [[buffer(5)]],
         uint2 pos [[thread_position_in_grid]],uint tid [[thread_index_in_threadgroup]]){
+    threadgroup uchar4 tile[256];
     threadgroup atomic_uint localBins[1024];
     for(uint i=tid;i<1024;i+=256) atomic_store_explicit(localBins+i,0,memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -260,11 +262,20 @@ kernel void finishRAW(constant Frame& f [[buffer(0)]],device const uchar4* plane
                 luma(int3(plane[j+w-1].rgb)),luma(int3(plane[j+w+1].rgb)),amt,th,f.nh!=0);
             c=clamp(c+adjust,0,255);
         }
-        target[j]=uchar4(uchar3(c.bgr),255);
+        const uchar4 pixel=uchar4(uchar3(c.bgr),255);
+        target[j]=pixel;
+        if(makeFit)tile[tid]=pixel;
         int4 bin=int4(c,luma(c));
         for(int k=0;k<4;k++)atomic_fetch_add_explicit(localBins+k*256+bin[k],1,memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    // Each group is 16x16. A 2x2 cell never crosses a group boundary.
+    // Duplicate the last row/column at odd edges without reading padding.
+    if(makeFit && pos.x<w && pos.y<h && ((pos.x|pos.y)&1u)==0u){
+        uint dx=pos.x+1u<w ? 1u:0u,dy=pos.y+1u<h ? 16u:0u;
+        uint4 sum=uint4(tile[tid])+uint4(tile[tid+dx])+uint4(tile[tid+dy])+uint4(tile[tid+dx+dy]);
+        fit[(pos.y/2u)*((w+1u)/2u)+pos.x/2u]=uchar4((sum+2u)/4u);
+    }
     for(uint i=tid;i<1024;i+=256){
         uint n=atomic_load_explicit(localBins+i,memory_order_relaxed);
         if(n)atomic_fetch_add_explicit(hist+i,n,memory_order_relaxed);

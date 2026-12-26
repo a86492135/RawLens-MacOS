@@ -3,6 +3,7 @@
 #include "Detail.h"
 #include "dcp.h"
 #include "ParallelRaw.h"
+#include "AFFrame.h"
 #include <dispatch/dispatch.h>
 
 // Each slice owns its output rows and histogram. dispatch_apply_f waits
@@ -122,6 +123,7 @@ static void ExtractExif(LibRaw &raw, const std::wstring &path, ExifInfo &e) {
     const auto &L = raw.imgdata.lens;
     const auto &SI = raw.imgdata.shootinginfo;
 
+    e.focus=af::read(raw.imgdata);
     e.fileName = FileNameOf(path);
     e.folder = ParentDir(path);
     e.ext = LowerExt(path);
@@ -1508,7 +1510,9 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
     }
     if (cancelGen && cancelGen->load() != myGen) { err = L"cancelled"; return false; }
 
-    if (opt.unpacked) opt.unpacked();
+    // Overlap an adjacent unpack only when the foreground actually moves
+    // to the GPU. CPU fallback needs those cores until the foreground exits.
+    if (opt.unpacked && opt.metal && MetalAvailable()) opt.unpacked();
     if (LowerExt(path)==L".cr3" || LowerExt(path)==L".nef") ApplyCameraInset(*raw);
     profile::Correction correction;
     bool external=false;

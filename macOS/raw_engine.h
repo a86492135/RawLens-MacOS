@@ -27,7 +27,15 @@ struct DecodeOptions {
     bool xtrans = false; // experimental
 };
 
+namespace af {
+// Normalized coordinates with top-left origin in the *displayed* image.
+// Point-only records have zero extents. Never substitute the image center.
+struct Region { double x,y,w,h; };
+using Regions = std::vector<Region>;
+
+}
 struct ExifInfo {
+    af::Regions focus;
     std::wstring camera;
     std::wstring lens;
     std::wstring date;
@@ -59,6 +67,7 @@ struct ImageData {
     std::vector<uint8_t> bgra;
     // Retain the output MTLBuffer until the last Core Graphics provider releases it.
     std::shared_ptr<void> sharedPixels;
+    std::shared_ptr<void> fitPixels;
     const void *pixels() const {return sharedPixels ? sharedPixels.get() : bgra.data();}
     std::vector<uint8_t> preview; // 面积平均缩小代理，供适应窗口/低倍率显示
     int previewW = 0;
@@ -81,6 +90,7 @@ struct ImageData {
 
 };
 
+bool MetalAvailable();
 bool MetalReExpose(ImageData &data, const DecodeOptions &opt);
 
 // System demosaicing produces four interleaved linear Rec.2020 components.

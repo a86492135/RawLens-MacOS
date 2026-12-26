@@ -10,6 +10,8 @@ typedef struct {
 } RLSettings;
 @interface RLFrame : NSObject
 @property(nonatomic,readonly,nullable) CGImageRef image;
+@property(nonatomic,readonly,nullable) CGImageRef fitImage;
+@property(nonatomic,copy) NSArray<NSValue *> *focusAreas;
 @property(nonatomic,copy) NSString *error;
 @property(nonatomic,copy) NSString *engine;
 @property(nonatomic,copy) NSArray<NSArray<NSString *> *> *rows;
@@ -30,6 +32,10 @@ typedef struct {
 FOUNDATION_EXPORT RLFrame *RLDecode(NSString *path, RLSettings config);
 FOUNDATION_EXPORT NSString *RLMetalStatus(void);
 FOUNDATION_EXPORT NSData * _Nullable RLPreview(NSString *path,int *flip,int edge);
-FOUNDATION_EXPORT NSData * _Nullable RLRawXMP(NSString *path);
+@interface RLMetadata : NSObject
+@property(nonatomic,copy,nullable) NSData *packet;
+@property(nonatomic,copy) NSArray<NSValue *> *focusAreas;
+@end
+FOUNDATION_EXPORT RLMetadata * _Nullable RLReadMetadata(NSString *path);
 FOUNDATION_EXPORT CGImageRef _Nullable RLReduced(NSString *path) CF_RETURNS_RETAINED;
 NS_ASSUME_NONNULL_END

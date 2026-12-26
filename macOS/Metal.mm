@@ -15,7 +15,7 @@ struct Engine {
     std::mutex lock;
     // The command queue is serialized. The green plane is dead by the
     // time display starts, so the same scratch buffer serves both passes.
-    id<MTLBuffer> scratch=nil, curve=nil, agxEncoding=nil, rawEncoding=nil;
+    id<MTLBuffer> scratch=nil, sensorUpload=nil, curve=nil, agxEncoding=nil, rawEncoding=nil;
     float lastGain=-1;
     double lastEV=0;
     uint64_t frame=0;
@@ -24,7 +24,7 @@ struct Engine {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),
             dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
                 std::lock_guard<std::mutex> guard(lock);
-                if(ticket==frame){scratch=nil;}
+                if(ticket==frame){scratch=nil;sensorUpload=nil;}
             });
     }
     Engine(){
@@ -45,6 +45,7 @@ struct Engine {
 };
 Engine& engine(){static Engine e;return e;}
 }
+bool MetalAvailable(){return engine().ready;}
 NSString *RLMetalStatus(){return engine().status;}
 
 // This buffer belongs to a photo, never to the reusable engine scratch.
@@ -70,7 +71,10 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
     auto start=std::chrono::steady_clock::now();
     auto allocate=[&](size_t len){return [dev newBufferWithLength:len options:MTLResourceStorageModeShared];};
     auto upload=[&](const void *ptr,size_t len){return [dev newBufferWithBytes:ptr length:len options:MTLResourceStorageModeShared];};
-    id<MTLBuffer> bins=allocate(4096), sensor=nil, linear=nil;
+    // The upload buffer is owned by the serialized engine until both
+    // command buffers complete. Never pool the per-photo output buffers.
+    id<MTLBuffer> bins=allocate(4100), sensor=nil, linear=nil;
+    e.recycleLater();
     if(prior) linear=prior->linear;
     else {
         const auto& s=raw->imgdata.sizes;
@@ -78,15 +82,26 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
         size_t bytes=size_t(s.raw_pitch)*s.raw_height;
         if(p.crop[0]<s.raw_width||bytes>dev.maxBufferLength||count*8>dev.maxBufferLength ||
            count*20>dev.recommendedMaxWorkingSetSize/2)return false;
-        sensor=upload(raw->imgdata.rawdata.raw_image,bytes);
+        if(!raw->imgdata.rawdata.raw_image || !bytes)return false;
+        if(e.sensorUpload.length<bytes || e.sensorUpload.length>2*bytes)
+            e.sensorUpload=allocate(bytes);
+        sensor=e.sensorUpload;
         if(!sensor)return false;
+        memcpy(sensor.contents,raw->imgdata.rawdata.raw_image,bytes);
+        if(opt.cancelled())return false;
         linear=[dev newBufferWithLength:count*8 options:MTLResourceStorageModePrivate];
     }
-    e.recycleLater();
-    if(e.scratch.length!=count*4)
+    if(e.scratch.length<count*4 || e.scratch.length>count*8)
         e.scratch=[dev newBufferWithLength:count*4 options:MTLResourceStorageModePrivate];
     if(!bins||!e.scratch||!linear)return false;
     const uint w=p.flip&4?p.h:p.w,h=p.flip&4?p.w:p.h;
+    // Generate the scrolling/fit rendition inside the final shader.
+    // One extra byte per source pixel, no readback or separate GPU pass.
+    const uint fw=(w+1)/2,fh=(h+1)/2;
+    const size_t fitBytes=size_t(fw)*fh*4;
+    id<MTLBuffer> fit=nil;
+    if(std::max(w,h)>=5000 && fitBytes<=96000000 && count*21<=dev.recommendedMaxWorkingSetSize/2)
+        fit=allocate(fitBytes);
     id<MTLCommandBuffer> cmd=nil;
     auto run=[&](int index,id<MTLBuffer> input,id<MTLBuffer> output,id<MTLBuffer> curve=nil,id<MTLBuffer> encode=nil){
         if(index==0 || index==2 || index==4){
@@ -102,6 +117,11 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
         [enc setBuffer:bins offset:0 atIndex:3];
         if(curve)[enc setBuffer:curve offset:0 atIndex:4];
         if(encode)[enc setBuffer:encode offset:0 atIndex:5];
+        if(index==4){
+            const uint makeFit=fit!=nil;
+            [enc setBuffer:(fit ?: bins) offset:(fit ? 0:4096) atIndex:4];
+            [enc setBytes:&makeFit length:sizeof(makeFit) atIndex:5];
+        }
         auto group=MTLSizeMake(16,16,1);
         if(index==4)[enc dispatchThreadgroups:MTLSizeMake((w+15)/16,(h+15)/16,1) threadsPerThreadgroup:group];
         else [enc dispatchThreads:MTLSizeMake(index<3?p.w:w,index<3?p.h:h,1) threadsPerThreadgroup:group];
@@ -125,7 +145,8 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
             std::vector<float> y;
             BuildAgxYLut(gain,y,opt.exposureEV);
             e.lastEV=opt.exposureEV;
-            e.curve=upload(y.data(),4*y.size());
+            if(e.curve.length!=4*y.size()) e.curve=allocate(4*y.size());
+            if(e.curve) memcpy(e.curve.contents,y.data(),4*y.size());
             e.lastGain=gain;
         }
         if(!e.agxEncoding){
@@ -151,6 +172,13 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
     // Metal buffer reference. Never recycle a result still used by the UI.
     struct Storage {id<MTLBuffer> buffer; explicit Storage(id<MTLBuffer> b):buffer(b){}};
     out.sharedPixels=std::shared_ptr<void>(std::make_shared<Storage>(result),result.contents);
+    // On EV re-render even an allocation failure must drop the old fit image.
+    out.fitPixels.reset();
+    out.previewW=out.previewH=0;
+    if(fit){
+        out.fitPixels=std::shared_ptr<void>(std::make_shared<Storage>(fit),fit.contents);
+        out.previewW=fw;out.previewH=fh;
+    }
     memcpy(out.histR,hist,1024);memcpy(out.histG,hist+256,1024);
     memcpy(out.histB,hist+512,1024);memcpy(out.histL,hist+768,1024);
     out.w=w;out.h=h;out.metal=true;out.quality=p.xt?90:91;out.sceneGain=gain;out.sceneP50Bin=p50;

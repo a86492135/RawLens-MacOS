@@ -121,8 +121,9 @@ final class Marks {
     func merge(_ batch:[URL:FileRating]) {ratings.merge(batch){_,new in new}}
     func overridden(_ photo:URL)->Bool {(values[photo.path]?.stars ?? 0)>0 || cleared.contains(photo.path)}
     subscript(_ photo: URL) -> Mark {
-        var mark=values[photo.path] ?? Mark()
-        if mark.stars==0 && !cleared.contains(photo.path) {mark.stars=ratings[photo]?.stars ?? 0}
+        let key=photo.path
+        var mark=values[key] ?? Mark()
+        if mark.stars==0 && !cleared.contains(key) {mark.stars=ratings[photo]?.stars ?? 0}
         return mark
     }
     func set(_ mark: Mark, for photo: URL, ratingEdited:Bool=true) throws {
@@ -157,7 +158,38 @@ func resized(_ cg:CGImage,edge:Int)->CGImage? {
     ctx.draw(cg,in:CGRect(x:0,y:0,width:w,height:h))
     return ctx.makeImage()
 }
+// Read the camera rendition directly for the strip, grid, and transient view.
+// A full RAW render, export or high-resolution fallback still uses the decoder.
+private func sonyPreview(_ url:URL,edge:Int)->CGImage? {
+    guard (1...1900).contains(edge) else{return nil}
+    return SonyDirectory.read(url) { info,file -> CGImage? in
+        guard let region=info.jpeg else{return nil}
+        try file.seek(toOffset:UInt64(region.lowerBound))
+        guard let bytes=try file.read(upToCount:region.count),bytes.count==region.count,
+              bytes.starts(with:[0xff,0xd8,0xff]),
+              let src=CGImageSourceCreateWithData(bytes as CFData,nil),
+              let props=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
+              let w=props[kCGImagePropertyPixelWidth] as? Int,let h=props[kCGImagePropertyPixelHeight] as? Int,
+              (min(edge,1500)...8192).contains(max(w,h)),min(w,h)>=min(edge,1500)/4 else{return nil}
+        let opts:[CFString:Any] = [kCGImageSourceThumbnailMaxPixelSize:edge,
+                                 kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                 kCGImageSourceShouldCacheImmediately:true]
+        guard let image=CGImageSourceCreateThumbnailAtIndex(src,0,opts as CFDictionary) else{return nil}
+        if info.orientation==1 {return image}
+        let width=info.orientation==3 ? image.width:image.height
+        let height=info.orientation==3 ? image.height:image.width
+        guard let ctx=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:0,
+                                space:image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{return nil}
+        ctx.translateBy(x:CGFloat(width)/2,y:CGFloat(height)/2)
+        ctx.rotate(by:info.orientation==3 ? .pi : info.orientation==6 ? -.pi/2 : .pi/2)
+        ctx.draw(image,in:CGRect(x:-CGFloat(image.width)/2,y:-CGFloat(image.height)/2,width:CGFloat(image.width),height:CGFloat(image.height)))
+        return ctx.makeImage()
+    }
+}
+
 func thumbnail(_ url:URL,edge:Int) -> CGImage? {
+    if let cg=sonyPreview(url,edge:edge){return cg}
     if let cg=embeddedThumbnail(url,edge:edge){ return cg }
     guard url.isRAW,edge<=464,let reduced=RLReduced(url.path) else{return nil}
     return resized(reduced,edge:edge)
@@ -186,6 +218,8 @@ private let ciContext = CIContext(options:[.cacheIntermediates:false])
 
 final class Photo {
     var image: CGImage?
+    private(set) var fitImage:CGImage?
+    private(set) var focusAreas=[CGRect]()
     private(set) var previewOnly=false, systemRaw=false
     var rows = [[String]](), hist = [UInt32]()
     var engine = "", error = ""
@@ -193,7 +227,7 @@ final class Photo {
     let url:URL
     let rendered:Options
     private(set) var frame:RLFrame?
-    var cost:Int { (image?.bytesPerRow ?? 0) * (image?.height ?? 0) + Int(frame?.linearCost ?? 0) }
+    var cost:Int { (image?.bytesPerRow ?? 0) * (image?.height ?? 0) + Int(frame?.linearCost ?? 0) + (fitImage?.bytesPerRow ?? 0)*(fitImage?.height ?? 0) }
     init(_ url: URL, _ options:Options, request:RLRequest=RLRequest(),source:Photo?=nil) {
         self.url=url;rendered=options
         let start = Date()
@@ -206,7 +240,8 @@ final class Photo {
             let f = adjusted ?? request.decode(url.path,settings:options.settings)
             guard !request.isCancelled else {error="cancelled";return}
             if let decoded=f.image {
-                image=decoded
+                image=decoded;fitImage=f.fitImage
+                focusAreas=f.focusAreas.map(\.rectValue)
                 if f.linearCost>0 {frame=f}
                 rows=f.rows
                 systemRaw=f.systemRaw
@@ -281,6 +316,116 @@ final class Photo {
 final class Pipeline {
     let full = OperationQueue(), preview = OperationQueue(), thumbs = OperationQueue()
     let cache = NSCache<NSURL,Photo>(), small = NSCache<NSURL,NSImage>()
+    // Main-thread subscriptions. A cell can disappear during a mode change
+    // without cancelling a second cell's request for the same photo.
+    private final class ThumbnailJob {
+        let op=BlockOperation()
+        let edge:Int
+        var clients=[UUID:(NSImage)->Void]()
+        init(_ edge:Int){self.edge=edge}
+    }
+    private var thumbnails=[URL:ThumbnailJob]()
+    func subscribe(_ url:URL,tile:Bool,client:UUID,show:@escaping(NSImage)->Void) {
+        let key=url as NSURL
+        if let image=small.object(forKey:key) {
+            show(image)
+            if !tile || max(image.size.width,image.size.height)>=320 {return}
+        }
+        let edge=tile ? 464:290
+        if let current=thumbnails[url],current.edge>=edge {
+            current.clients[client]=show
+            return
+        }
+        let job=ThumbnailJob(edge)
+        if let previous=thumbnails[url] {
+            previous.op.cancel()
+            job.clients=previous.clients
+        }
+        job.clients[client]=show
+        thumbnails[url]=job
+        let rendition=cachedPreview(url)
+        job.op.addExecutionBlock { [weak self,weak job] in
+            guard job?.op.isCancelled==false else{return}
+            let cg=autoreleasepool{rendition.flatMap{resized($0,edge:edge)} ?? thumbnail(url,edge:edge)}
+            DispatchQueue.main.async {
+                guard let self,let job,self.thumbnails[url]===job else{return}
+                self.thumbnails[url]=nil
+                guard let cg else{return}
+                let image=NSImage(cgImage:cg,size:.zero)
+                self.small.setObject(image,forKey:key,cost:cg.bytesPerRow*cg.height)
+                for show in job.clients.values {show(image)}
+            }
+        }
+        thumbs.addOperation(job.op)
+    }
+    func unsubscribe(_ url:URL,client:UUID){
+        guard let job=thumbnails[url] else{return}
+        job.clients[client]=nil
+        if job.clients.isEmpty {
+            thumbnails[url]=nil
+            job.op.cancel()
+        }
+    }
+    // Previews are camera renditions, independent of the RAW controls.
+    // Keep one main-thread owner per URL, including across reversals.
+    private let renditions=NSCache<NSURL,CGImage>()
+    private var previewJobs=[URL:BlockOperation]()
+    private var wantedPreview:URL?
+    private var deliver:((CGImage)->Void)?
+    func cachedPreview(_ url:URL)->CGImage? { renditions.object(forKey:url as NSURL) }
+    func stopPreviews(){
+        wantedPreview=nil;deliver=nil
+        previewJobs.values.forEach{$0.cancel()}
+        previewJobs.removeAll()
+    }
+    func finished(_ url:URL) {
+        if wantedPreview==url {wantedPreview=nil;deliver=nil}
+        previewJobs.removeValue(forKey:url)?.cancel()
+    }
+    func planPreviews(_ list:[URL],index:Int,direction:Int,rapid:Bool,enabled:Bool,
+                      needsImage:Bool,show:@escaping(CGImage)->Void){
+        guard list.indices.contains(index) else{stopPreviews();return}
+        let current=list[index]
+        wantedPreview=needsImage ? current:nil
+        deliver=needsImage ? show:nil
+        var targets=needsImage ? [current]:[]
+        if enabled && !constrained && hardware.thermalState.rawValue<ProcessInfo.ThermalState.serious.rawValue {
+            let order=rapid ? [1,2,3,-1,4,5,-2]:[1,-1,2,3]
+            for distance in order.prefix(wide ? order.count:3) {
+                let offset=index+distance*direction
+                if list.indices.contains(offset) {targets.append(list[offset])}
+            }
+        }
+        let missing=targets.filter{cachedPreview($0)==nil && cache.object(forKey:$0 as NSURL)==nil}
+        for (url,op) in previewJobs where !missing.contains(url) {
+            op.cancel();previewJobs[url]=nil
+        }
+        if needsImage,let hit=cachedPreview(current){show(hit);deliver=nil;wantedPreview=nil}
+        for (place,url) in missing.enumerated(){
+            let priority:Operation.QueuePriority=url==current ? .veryHigh:(place<2 ? .normal:.low)
+            if let op=previewJobs[url] {op.queuePriority=priority;continue}
+            let op=BlockOperation()
+            op.queuePriority=priority
+            previewJobs[url]=op
+            op.addExecutionBlock { [weak self,weak op] in
+                guard op?.isCancelled==false else{return}
+                let result=autoreleasepool {thumbnail(url,edge:1900)}
+                guard op?.isCancelled==false else{return}
+                DispatchQueue.main.async {
+                    guard let self,let op,self.previewJobs[url]===op else{return}
+                    self.previewJobs[url]=nil
+                    guard let result else{return}
+                    self.renditions.setObject(result,forKey:url as NSURL,cost:result.bytesPerRow*result.height)
+                    if self.wantedPreview==url {
+                        let callback=self.deliver
+                        self.deliver=nil;self.wantedPreview=nil
+                        callback?(result)
+                    }
+                }
+            }
+            preview.addOperation(op)
+        }
+    }
     private struct Job {
         let op:BlockOperation
         let request:RLRequest
@@ -299,13 +444,20 @@ final class Pipeline {
         let limited=constrained || hardware.thermalState.rawValue>=ProcessInfo.ThermalState.serious.rawValue
         full.maxConcurrentOperationCount = limited ? 1 : (wide ? 3:2)
         thumbs.maxConcurrentOperationCount = limited ? 1 : min(5,max(2,hardware.activeProcessorCount/2))
+        preview.maxConcurrentOperationCount = limited ? 1:(wide ? 3:2)
+        renditions.totalCostLimit = limited ? 18_000_000:min(160_000_000,Int(hardware.physicalMemory/110))
+        renditions.countLimit = limited ? 2:18
+        small.totalCostLimit = limited ? 24*1024*1024:96*1024*1024
         cache.totalCostLimit = limited ? 300_000_000 : min(Int(hardware.physicalMemory/10),2_500_000_000)
     }
     func offsets(frameCost:Int)->[Int] {
         tune()
         if full.maxConcurrentOperationCount==1 {return []}
-        let count=cache.totalCostLimit/max(240_000_000,frameCost)
-        return Array([1,-1,2,3].prefix(min(wide ? 4:2,max(0,count-1))))
+        // Do not launch a burst of unknown-size RAW decodes on folder entry.
+        // The cheaper preview window covers fast motion and reverse navigation.
+        let cost=frameCost>0 ? frameCost:600_000_000
+        let available=max(0,cache.totalCostLimit/cost-1)
+        return Array([1,-1,2].prefix(min(available,wide && frameCost>0 ? 2:1)))
     }
     init(){
         tune()
@@ -316,7 +468,10 @@ final class Pipeline {
             self.constrained = !flags.intersection([.warning,.critical]).isEmpty
             self.tune()
             if self.constrained {
-                self.cache.removeAllObjects();self.small.removeAllObjects()
+                self.cache.removeAllObjects();self.small.removeAllObjects();self.renditions.removeAllObjects()
+                for (url,op) in self.previewJobs where url != self.wantedPreview {
+                    op.cancel();self.previewJobs[url]=nil
+                }
                 for (key,job) in self.pending where job.op.queuePriority != .veryHigh {
                     job.cancel();self.pending[key]=nil
                 }
@@ -325,18 +480,22 @@ final class Pipeline {
         monitor.resume()
         full.qualityOfService = .userInitiated
         thumbs.qualityOfService = .utility
-        preview.maxConcurrentOperationCount = 2
         preview.qualityOfService = .userInitiated
         cache.countLimit = 8
-        small.totalCostLimit = 96*1024*1024
     }
     deinit {pressure?.cancel()}
     func clear(resetThumbs:Bool=true) {
         version+=1
         pending.values.forEach{$0.cancel()}
-        full.cancelAllOperations(); preview.cancelAllOperations()
-        if resetThumbs {thumbs.cancelAllOperations();small.removeAllObjects()}
+        full.cancelAllOperations();stopPreviews()
+        if resetThumbs {renditions.removeAllObjects();thumbs.cancelAllOperations();thumbnails.removeAll();small.removeAllObjects()}
         cache.removeAllObjects();pending.removeAll()
+    }
+    func cancelExcept(_ url:URL?=nil){
+        for (key,job) in pending {
+            if key==url {job.op.queuePriority = .veryHigh}
+            else {job.cancel();pending[key]=nil}
+        }
     }
     func load(_ urls:[URL],options:Options,source:Photo?=nil,done:@escaping(URL,Photo)->Void){
         for (key,job) in pending where !urls.contains(key) {
@@ -371,6 +530,9 @@ final class Pipeline {
             }else if let foreground {
                 op.addDependency(i==1 ? unpacked ?? foreground:foreground)
             }
+            // Only one speculative full image can be in flight. Promote it
+            // directly if it becomes the active frame.
+            if i>1,let previous=pending[urls[i-1]] {op.addDependency(previous.op)}
             let prior=i==0 ? source:nil
             op.queuePriority = i==0 ? .veryHigh : (i==1 ? .normal:.low)
             op.addExecutionBlock { [weak self,weak op] in

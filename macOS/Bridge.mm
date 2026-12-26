@@ -3,6 +3,7 @@
 #import <CoreImage/CoreImage.h>
 #include "raw_engine.h"
 #include "ParallelRaw.h"
+#include "AFFrame.h"
 
 // Decode sensor data, never the camera JPEG. Render directly into the
 // 16-bit buffer used by the same AgX path as native LibRaw frames.
@@ -51,26 +52,47 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
     }
 }
 
+static NSArray<NSValue *> *Regions(const af::Regions &focus) {
+    auto areas=[NSMutableArray array];
+    for(const auto &r:focus)
+        [areas addObject:[NSValue valueWithRect:CGRectMake(r.x-r.w/2,r.y-r.h/2,r.w,r.h)]];
+    return areas;
+}
+
 @implementation RLFrame {
 
-    CGImageRef _image;
+    CGImageRef _image, _fitImage;
     std::shared_ptr<ImageData> _payload;
 }
 -(std::shared_ptr<ImageData>)payload {return _payload;}
 -(NSUInteger)linearCost {return _payload ? size_t(_payload->w)*_payload->h*8 : 0;}
 -(double)adjustmentMs {return _payload ? _payload->adjustmentMs : 0;}
 -(CGImageRef)image{return _image;}
--(void)dealloc{if(_image)CGImageRelease(_image);}
+-(CGImageRef)fitImage{return _fitImage;}
+-(void)dealloc{if(_image)CGImageRelease(_image);if(_fitImage)CGImageRelease(_fitImage);}
 -(void)load:(std::shared_ptr<ImageData>)data {
     auto &d=*data;
     if(d.w<=0||d.h<=0||(!d.sharedPixels && d.bgra.size()!=size_t(d.w)*d.h*4)){self.error=@"图像尺寸异常";return;}
-    auto keeper=new std::shared_ptr<ImageData>(data);
+    // A layer transition needs only final pixels, not the linear exposure
+    // buffer or any metadata once the owning photo has been evicted.
+    auto keeper=new std::shared_ptr<void>(d.sharedPixels ? d.sharedPixels : std::shared_ptr<void>(data));
     auto provider=CGDataProviderCreateWithData(keeper,d.pixels(),size_t(d.w)*d.h*4,[](void* value,const void*,size_t){
-        delete static_cast<std::shared_ptr<ImageData>*>(value);
+        delete static_cast<std::shared_ptr<void>*>(value);
     });
     auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     _image=CGImageCreate(d.w,d.h,8,32,d.w*4,space,kCGBitmapByteOrder32Little|kCGImageAlphaNoneSkipFirst,provider,nullptr,true,kCGRenderingIntentDefault);
+    if(d.fitPixels && d.previewW>0 && d.previewH>0) {
+        auto storage=new std::shared_ptr<void>(d.fitPixels);
+        auto fit=CGDataProviderCreateWithData(storage,d.fitPixels.get(),size_t(d.previewW)*d.previewH*4,
+            [](void *p,const void*,size_t){delete static_cast<std::shared_ptr<void>*>(p);});
+        if(fit) {
+            _fitImage=CGImageCreate(d.previewW,d.previewH,8,32,d.previewW*4,space,
+                kCGBitmapByteOrder32Little|kCGImageAlphaNoneSkipFirst,fit,nullptr,true,kCGRenderingIntentDefault);
+            CGDataProviderRelease(fit);
+        }else delete storage;
+    }
     CGColorSpaceRelease(space);CGDataProviderRelease(provider);
+    self.focusAreas=Regions(d.exif.focus);
     if(!_image){self.error=@"图像创建失败";return;}
     if(d.exposureSource) _payload=data;
     self.ms=d.totalMs; self.gain=d.sceneGain;
@@ -123,7 +145,7 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
     } catch(...) {return nil;}
 }
 -(RLFrame *)decode:(NSString *)path settings:(RLSettings)c {
-    RLFrame *f=[RLFrame new];f.rows=@[];f.error=@"";f.engine=@"";f.bins=[NSData data];
+    RLFrame *f=[RLFrame new];f.rows=@[];f.focusAreas=@[];f.error=@"";f.engine=@"";f.bins=[NSData data];
     try{
         DecodeOptions o;o.cancel=&_cancelled;o.metal=c.metal;o.demosaic=c.demosaic;o.sharpen=c.sharpen;o.colorMode=c.embedded;
         if (auto cb=self.onUnpacked) o.unpacked=[cb](){cb();};
@@ -141,16 +163,21 @@ bool AppleRawLinear(const std::wstring &path,const DecodeOptions &opt,LinearRaw 
 RLFrame *RLDecode(NSString *path,RLSettings c){
     return [[RLRequest new] decode:path settings:c];
 }
-NSData *RLRawXMP(NSString *path){
+@implementation RLMetadata
+@end
+RLMetadata *RLReadMetadata(NSString *path){
     // Read only the container, even if macOS has no decoder for this camera.
     try {
         auto raw=std::make_unique<LibRaw>();
         if(raw->open_file(path.fileSystemRepresentation)!=0)return nil;
         const auto &meta=raw->imgdata.idata;
-        if(!meta.xmpdata || !meta.xmplen || meta.xmplen>8*1024*1024)return nil;
+        auto result=[RLMetadata new];
+        result.focusAreas=Regions(af::read(raw->imgdata));
+        if(!meta.xmpdata || !meta.xmplen || meta.xmplen>8*1024*1024)return result;
         auto n=meta.xmplen;
         while(n && meta.xmpdata[n-1]==0)--n;
-        return n ? [NSData dataWithBytes:meta.xmpdata length:n] : nil;
+        if(n)result.packet=[NSData dataWithBytes:meta.xmpdata length:n];
+        return result;
     }catch(...){return nil;}
 }
 

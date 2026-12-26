@@ -13,35 +13,21 @@ private let pageTransition=AnyTransition.opacity.combined(with:.scale(scale:0.98
 
 final class Cell:ObservableObject {
     @Published var photo:NSImage?
-    var work:BlockOperation?
+    let id=UUID()
 }
-struct Thumb:View {
+struct Thumb:View,Equatable {
     let url:URL
     let pipe:Pipeline
     let selected:Bool
     let mark:Mark
     var tile=false
     @StateObject private var cell=Cell()
-    func load(){
-        if let img=pipe.small.object(forKey:url as NSURL){
-            cell.photo=img
-            if !tile || img.size.width>=320 || img.size.height>=320 {return}
-        }
-        let edge=tile ? 464:290
-        cell.work?.cancel()
-        let task=BlockOperation()
-        cell.work=task
-        task.addExecutionBlock { [weak task] in
-            guard task?.isCancelled==false else{return}
-            let cg=autoreleasepool{thumbnail(url,edge:edge)}
-            DispatchQueue.main.async {
-                guard let task,!task.isCancelled,cell.work===task,let cg else{return}
-                let img=NSImage(cgImage:cg,size:.zero)
-                pipe.small.setObject(img,forKey:url as NSURL,cost:cg.bytesPerRow*cg.height)
-                cell.photo=img
-            }
-        }
-        pipe.thumbs.addOperation(task)
+    static func == (lhs:Thumb,rhs:Thumb)->Bool {
+        lhs.url==rhs.url && lhs.pipe===rhs.pipe && lhs.tile==rhs.tile &&
+        lhs.selected==rhs.selected && lhs.mark==rhs.mark
+    }
+    private func load(){
+        pipe.subscribe(url,tile:tile,client:cell.id){ [weak cell] image in cell?.photo=image }
     }
     var body:some View {
         Group{
@@ -69,7 +55,7 @@ struct Thumb:View {
             .scaleEffect(selected || tile ? 1:0.94)
             .shadow(color:selected ? accent.opacity(0.54):.clear,radius:5)
             .animation(ease(0.21),value:selected)
-            .onAppear{load()}.onDisappear{cell.work?.cancel();cell.work=nil;cell.photo=nil}
+            .onAppear{load()}.onDisappear{pipe.unsubscribe(url,client:cell.id);cell.photo=nil}
     }
 }
 
@@ -93,7 +79,7 @@ struct Strip:View {
                 LazyHStack(spacing:7){
                     ForEach(s.list.indices,id:\.self){ i in
                         let u=s.list[i]
-                        Button {s.select(i)} label:{Thumb(url:u,pipe:s.pipe,selected:i==s.index,mark:s.marks[u]).id(u)}
+                        Button {s.select(i)} label:{Thumb(url:u,pipe:s.pipe,selected:i==s.index,mark:s.marks[u]).equatable().id(u)}
                             .buttonStyle(.plain).id(i).help(u.lastPathComponent)
                     }
                 }.padding(.horizontal,4)
@@ -176,29 +162,30 @@ struct FolderGrid:View {
             ScrollView{
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:CGFloat(s.tileSize)),spacing:12)],spacing:17){
                     ForEach(s.list,id:\.self){u in
+                        let mark=s.marks[u]
                         VStack(spacing:3){
                           Button{ s.openTile(u) }label:{
                             VStack(spacing:6){
                                 Color(white:0.078).aspectRatio(1.5,contentMode:.fit)
-                                    .overlay{Thumb(url:u,pipe:s.pipe,selected:u==s.url,mark:s.marks[u],tile:true)}
+                                    .overlay{Thumb(url:u,pipe:s.pipe,selected:u==s.url,mark:mark,tile:true).equatable()}
                                     .cornerRadius(12)
                                 Text(u.lastPathComponent).font(.system(size:11,weight:.medium))
                                     .foregroundStyle(u==s.url ? .white:Color.secondary)
                                     .lineLimit(1).truncationMode(.middle)
                             }.contentShape(Rectangle())
                           }.buttonStyle(.plain).help(u.lastPathComponent)
-                          GridRating(stars:s.marks[u].stars){s.edit($0,photo:u)}
-                        }.id(u).contextMenu {
+                          GridRating(stars:mark.stars){s.edit($0,photo:u)}
+                        }.contextMenu {
                             Button("用 Photoshop 打开原片"){s.openPhotoshop(u)}.disabled(s.openingPS || s.busy)
                             Divider()
                             Button("清除评分"){s.edit(0,photo:u)}
                             Button("恢复文件评分"){s.restoreRating(u)}.disabled(!s.marks.overridden(u))
-                            Button(s.marks[u].keep ? "取消保留":"保留"){s.edit(photo:u)}
+                            Button(mark.keep ? "取消保留":"保留"){s.edit(photo:u)}
                         }
                     }
                 }.padding(18)
             }.onAppear{
-                if let url=s.url {DispatchQueue.main.async{reader.scrollTo(url,anchor:.center)}}
+                if s.index>0,let url=s.url {DispatchQueue.main.async{reader.scrollTo(url,anchor:.center)}}
             }.onChange(of:s.tileSize){_ in
                 if let url=s.url {reader.scrollTo(url,anchor:.center)}
             }
@@ -272,7 +259,9 @@ struct Workbench:View {
             Picker("筛选照片",selection:Binding(get:{s.filter},set:{s.refilter($0)})){
                 ForEach(Filter.allCases,id:\.self){f in Text(f.rawValue).tag(f)}
             }.labelsHidden().frame(width:106)
-            if s.scanning {ProgressView().controlSize(.small).help("正在后台读取照片星级")}
+            Color.clear.frame(width:16,height:16).overlay {
+                if s.scanning {ProgressView().controlSize(.small).help("正在后台读取照片星级")}
+            }
             if s.grid {
                 Text(s.folder?.lastPathComponent ?? "").font(.headline).lineLimit(1).truncationMode(.middle)
                 Text("\(s.list.count) 张").foregroundStyle(.secondary).monospacedDigit()
@@ -296,6 +285,10 @@ struct Workbench:View {
                     Text("小").tag(112);Text("中").tag(168);Text("大").tag(234)
                 }.pickerStyle(.segmented).labelsHidden().frame(width:136)
             }else{
+            icon("显示或隐藏相机对焦点  ⌘J","viewfinder",s.toggleFocus)
+                .foregroundStyle(s.showFocus ? Color.orange:Color.primary)
+                .background(s.showFocus ? Color.orange.opacity(0.15):.clear,in:RoundedRectangle(cornerRadius:7))
+                .accessibilityValue(s.showFocus ? "已打开":"已关闭").disabled(s.url==nil)
             icon("缩小  −","minus.magnifyingglass"){s.view.step(0.8)}
             Button{ s.view.toggleZoom() }label:{
                 ZoomReadout(viewport:s.view).frame(width:54,height:16).allowsHitTesting(false)
@@ -346,8 +339,28 @@ struct Workbench:View {
     }
     var stage:some View {
         ZStack{
-            Viewer(viewport:s.view,image:s.current?.image ?? s.quick,preview:s.current==nil,file:s.url)
+            Viewer(viewport:s.view,image:s.current?.image ?? s.quick,preview:s.current==nil,file:s.url,
+                   proxy:s.current?.fitImage,focus:s.showFocus ? s.focusAreas:[])
                 .frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+                .overlay(alignment:.topLeading) {
+                    if s.showFocus,s.url != nil {
+                        HStack(spacing:9){
+                            Image(systemName:"viewfinder").foregroundStyle(s.focusAreas.isEmpty ? Color.secondary:.orange)
+                            Text(s.focusStatus)
+                            if !s.focusAreas.isEmpty {
+                                Divider().frame(height:13)
+                                Button(action:s.inspectFocus){
+                                    Label("放大",systemImage:"plus.magnifyingglass")
+                                }.buttonStyle(.plain).help("放大到相机记录的首个对焦点  ⇧⌘J")
+                            }
+                            Button(action:s.toggleFocus){
+                                Image(systemName:"xmark").font(.system(size:10,weight:.semibold)).frame(width:16,height:18)
+                            }.buttonStyle(.plain).accessibilityLabel("隐藏对焦点")
+                        }.font(.system(size:12,weight:.medium))
+                            .padding(.horizontal,12).frame(height:33)
+                            .background(.black.opacity(0.72),in:Capsule()).padding(14)
+                    }
+                }
             HStack{
                 if s.index>0 {arrow(-1)}
                 Spacer()
@@ -385,7 +398,7 @@ struct Workbench:View {
             else {
                 VStack(spacing:0){
                     top
-                    if s.grid {FolderGrid(s:s).transition(pageTransition)}
+                    if s.grid {FolderGrid(s:s).id(s.folderVersion).transition(.opacity)}
                     else {HStack(spacing:0){
                         VStack(spacing:0){
                             stage

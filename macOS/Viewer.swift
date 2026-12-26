@@ -11,6 +11,14 @@ struct PhotoGeometry {
     var backing:CGFloat
     var fit:CGFloat {min(size.width/image.width,size.height/image.height)*backing}
     var inspectionZoom:CGFloat {fit>=1 ? fit*2 : 1}
+    // During an enlarged burst, a small camera JPEG should cover the same
+    // field as the last full frame, including after a change of orientation.
+    static func temporarySize(_ pixels:CGSize,reference:CGSize)->CGSize {
+        let edge=max(reference.width,reference.height),small=max(pixels.width,pixels.height)
+        guard small>0,edge>small else{return pixels}
+        let factor=edge/small
+        return CGSize(width:(pixels.width*factor).rounded(),height:(pixels.height*factor).rounded())
+    }
     func limit(_ requested:CGFloat?)->CGFloat? {
         guard let value=requested, value.isFinite, value>fit+1e-7 else{return nil}
         return min(value,max(16,fit*2))
@@ -35,6 +43,14 @@ struct PhotoGeometry {
             .insetBy(dx:-padding,dy:-padding).integral.intersection(CGRect(origin:.zero,size:image))
         return (region,CGRect(x:region.minX,y:image.height-region.maxY,width:region.width,height:region.height))
     }
+    func focusRect(_ region:CGRect,scale:CGFloat)->CGRect{
+        // Focus metadata is top-down. Overlay paths are in photo-layer pixels.
+        let marker=20/max(scale,0.0001)
+        let w=region.width==0 ? marker:region.width*image.width
+        let h=region.height==0 ? marker:region.height*image.height
+        return CGRect(x:region.midX*image.width-w/2,y:(1-region.midY)*image.height-h/2,
+                      width:w,height:h).intersection(CGRect(origin:.zero,size:image))
+    }
     func anchor(from old:CGRect,at point:CGPoint,to zoom:CGFloat?)->CGPoint{
         guard zoom != nil,old.width>0,old.height>0 else{return CGPoint(x:0.5,y:0.5)}
         let p=CGPoint(x:min(old.maxX,max(point.x,old.minX)),y:min(old.maxY,max(point.y,old.minY)))
@@ -52,20 +68,35 @@ struct PhotoGeometry {
 final class Viewport:NSView {
     private let photoLayer=CALayer()
     private let detailLayer=CALayer()
-    private var detailWork:DispatchWorkItem?
+    private let ring=CAShapeLayer(),outline=CAShapeLayer()
+    private var regions=[CGRect]()
+    private var markerScale:CGFloat=0
+    private var pendingFocus:CGPoint?
+    private var proxy:CGImage?
+    private var displayed:CGImage?
+    private var detailWork:BlockOperation?
+    private var detailID:UInt=0
+    private var requestedArea:CGRect?
+    private let detailQueue=OperationQueue()
+    var requestDetail:(()->Void)?
     private var lastFile:URL?
     private var lastSwap:CFTimeInterval=0
     private(set) var picture:CGImage?
     private var preview=false
     private var previewRatio:CGFloat?
+    private var fullSize=CGSize.zero
+    private var canvas=CGSize.zero
     private var pendingInspection:CGPoint?
-    func cancelInspection(){pendingInspection=nil;previewRatio=nil;detailWork?.cancel();photoLayer.removeAllAnimations()}
+    func cancelInspection(){
+        pendingInspection=nil;pendingFocus=nil;previewRatio=nil;cancelDetail()
+        photoLayer.removeAllAnimations()
+    }
     private(set) var zoom:CGFloat?
     private var center=CGPoint(x:0.5,y:0.5)
     weak var readout:NSTextField? { didSet { updateLabel() } }
     private var geometry:PhotoGeometry? {
-        guard let im=picture,bounds.width>0,bounds.height>0 else{return nil}
-        return PhotoGeometry(size:bounds.size,image:CGSize(width:im.width,height:im.height),backing:window?.backingScaleFactor ?? 2)
+        guard picture != nil,canvas.width>0,canvas.height>0,bounds.width>0,bounds.height>0 else{return nil}
+        return PhotoGeometry(size:bounds.size,image:canvas,backing:window?.backingScaleFactor ?? 2)
     }
     override init(frame:NSRect) {
         super.init(frame:frame)
@@ -80,22 +111,44 @@ final class Viewport:NSView {
         detailLayer.minificationFilter = .linear
         detailLayer.magnificationFilter = .linear
         photoLayer.addSublayer(detailLayer)
+        detailQueue.maxConcurrentOperationCount=1
+        detailQueue.qualityOfService = .userInitiated
+        outline.strokeColor=CGColor(gray:0,alpha:0.86)
+        ring.strokeColor=CGColor(red:1,green:0.29,blue:0.18,alpha:1)
+        for shape in [outline,ring] {
+            shape.fillColor=nil
+            shape.lineJoin = .round
+            photoLayer.addSublayer(shape)
+        }
         setAccessibilityRole(.image)
         setAccessibilityLabel("照片预览")
     }
     required init?(coder:NSCoder){fatalError()}
-    func show(_ image:CGImage?,preview:Bool=false,file:URL?=nil){
-        guard picture !== image || self.preview != preview || file != lastFile else{return}
+    func show(_ image:CGImage?,preview:Bool=false,file:URL?=nil,proxy:CGImage?=nil,focus:[CGRect]=[]){
+        if regions != focus {regions=focus;markerScale=0}
+        if picture === image && self.preview==preview && file==lastFile && self.proxy===proxy {
+            if markerScale==0 && (!focus.isEmpty || ring.path != nil) {position()}
+            return
+        }
+        self.proxy=proxy;markerScale=0
         let now=CACurrentMediaTime()
         let changed=lastFile != file
-        let dissolve=changed && image != nil && picture != nil && zoom == nil &&
+        let dissolve=changed && focus.isEmpty && image != nil && picture != nil && zoom == nil &&
             now-lastSwap>0.11 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if changed {lastSwap=now}
         lastFile=file
         photoLayer.removeAnimation(forKey:"inspection")
         if changed || image == nil {photoLayer.removeAnimation(forKey:"photo")}
-        detailWork?.cancel();detailWork=nil
+        cancelDetail()
         picture=image;self.preview=preview
+        if let image {
+            let pixels=CGSize(width:image.width,height:image.height)
+            if !preview {fullSize=pixels}
+            canvas=preview && zoom != nil ? PhotoGeometry.temporarySize(pixels,reference:fullSize):pixels
+        }else{
+            canvas = .zero
+            if file==nil {fullSize = .zero}
+        }
         // A gesture on a thumbnail must keep its field of view when the
         // full-resolution image arrives, even if the two pixel sizes differ.
         if let ratio=previewRatio,let g=geometry {zoom=g.limit(g.fit*ratio)}
@@ -108,11 +161,15 @@ final class Viewport:NSView {
             fade.timingFunction=CAMediaTimingFunction(controlPoints:0.19,0.72,0.25,1)
             photoLayer.add(fade,forKey:"photo")
         }
-        photoLayer.contents=image
-        if let image {photoLayer.bounds=CGRect(x:0,y:0,width:image.width,height:image.height)}
+        if image != nil {
+            photoLayer.bounds=CGRect(origin:.zero,size:canvas)
+        }else{
+            displayed=nil;photoLayer.contents=nil;outline.path=nil;ring.path=nil
+        }
         position()
         CATransaction.commit()
-        if !preview,let p=pendingInspection,let g=geometry {
+        if !preview,let target=pendingFocus,geometry != nil {inspect(target)}
+        else if !preview,let p=pendingInspection,let g=geometry {
             pendingInspection=nil
             setZoom(g.inspectionZoom,at:p)
         }
@@ -155,36 +212,100 @@ final class Viewport:NSView {
             group.timingFunction=CAMediaTimingFunction(controlPoints:0.20,0.72,0.24,1)
             photoLayer.add(group,forKey:"inspection")
         }
-        // Keep the full image in motion. Once stationary, present only the
-        // visible original pixels in a small, non-mipmapped layer. No decode.
-        detailWork?.cancel();detailWork=nil
-        if !preview,zoom != nil,k*g.backing>=0.95,
-           max(g.image.width,g.image.height)>4096,let area=g.detailArea(r) {
-            if detailLayer.contents==nil || !detailLayer.frame.contains(area.layer.insetBy(dx:48,dy:48)) {
-                let work=DispatchWorkItem { [weak self] in
-                    guard let self,let crop=self.picture?.cropping(to:area.crop) else{return}
-                    CATransaction.begin();CATransaction.setDisableActions(true)
-                    self.detailLayer.frame=area.layer
-                    self.detailLayer.contents=crop
-                    CATransaction.commit()
+        // Keep a lightweight base texture in motion. Resolve only the visible
+        // pixels once the gesture settles. Work never blocks the main thread.
+        refreshFocus(scale:k,geometry:g)
+        let density=k*g.backing
+        let proxyUsable=proxy.map{g.fit<=CGFloat($0.width)/g.image.width} ?? false
+        let detail=(!preview && zoom != nil && max(g.image.width,g.image.height)>4096 &&
+            density>(proxyUsable ? 0.50:0.94)) ? g.detailArea(r,padding:192):nil
+        let huge=detail.map{$0.crop.width*$0.crop.height>18_000_000} ?? false
+        let base=(proxyUsable && !huge) ? proxy:picture
+        if displayed !== base {
+            displayed=base
+            photoLayer.contents=base
+        }
+        if !huge,let area=detail,let picture {
+            let viewport=area.layer.insetBy(dx:min(128,area.layer.width/4),dy:min(128,area.layer.height/4))
+            if detailLayer.contents != nil && detailLayer.frame.contains(viewport) {
+                cancelDetail()
+            }else if requestedArea != area.layer {
+                cancelDetail()
+                let ticket=detailID
+                requestedArea=area.layer
+                let job=BlockOperation()
+                job.addExecutionBlock { [weak self,weak job] in
+                    guard job?.isCancelled==false else{return}
+                    let crop=autoreleasepool{picture.cropping(to:area.crop)}
+                    guard job?.isCancelled==false else{return}
+                    DispatchQueue.main.async {
+                        guard let self,self.detailID==ticket,self.picture===picture else{return}
+                        self.detailWork=nil;self.requestedArea=nil
+                        guard let crop else{return}
+                        CATransaction.begin();CATransaction.setDisableActions(true)
+                        self.detailLayer.frame=area.layer
+                        self.detailLayer.contents=crop
+                        CATransaction.commit()
+                    }
                 }
-                detailWork=work
-                DispatchQueue.main.asyncAfter(deadline:.now()+(animated ? 0.24:0.055),execute:work)
+                detailWork=job
+                DispatchQueue.main.asyncAfter(deadline:.now()+(animated ? 0.14:0.026)){ [weak self,weak job] in
+                    guard let self,let job,self.detailID==ticket,!job.isCancelled else{return}
+                    self.detailQueue.addOperation(job)
+                }
             }
-        }else{detailLayer.contents=nil}
+        }else{cancelDetail();detailLayer.contents=nil}
         CATransaction.commit()
         updateLabel()
     }
+    private func cancelDetail(){
+        detailID &+= 1
+        detailWork?.cancel();detailWork=nil;requestedArea=nil
+    }
+    private func refreshFocus(scale:CGFloat,geometry:PhotoGeometry){
+        guard !regions.isEmpty else{
+            if ring.path != nil {ring.path=nil;outline.path=nil}
+            return
+        }
+        guard scale>0,markerScale != scale else{return}
+        markerScale=scale
+        let path=CGMutablePath()
+        for region in regions {
+            let rect=geometry.focusRect(region,scale:scale)
+            if !rect.isEmpty {path.addRect(rect)}
+        }
+        for shape in [outline,ring] {
+            shape.frame=photoLayer.bounds
+            shape.path=path
+            shape.lineWidth=(shape===ring ? 1.7:3.6)/scale
+        }
+    }
+    func inspectFocus(_ region:CGRect){
+        let target=CGPoint(x:region.midX,y:1-region.midY)
+        if preview || geometry==nil {
+            pendingFocus=target
+            requestDetail?()
+        }else{inspect(target)}
+    }
+    private func inspect(_ target:CGPoint) {
+        guard let g=geometry else{return}
+        pendingFocus=nil;pendingInspection=nil;previewRatio=nil
+        zoom=g.inspectionZoom
+        center=g.constrained(zoom,target)
+        position(animated:true)
+        modifierChanged()
+    }
     func toggleZoom(at point:CGPoint?=nil){
-        if zoom != nil || pendingInspection != nil {setZoom(nil);return}
+        if zoom != nil || pendingInspection != nil || pendingFocus != nil {setZoom(nil);return}
         guard let g=geometry,!preview else{
             pendingInspection=point ?? CGPoint(x:bounds.midX,y:bounds.midY)
+            requestDetail?()
             return
         }
         setZoom(g.inspectionZoom,at:point)
     }
     func setZoom(_ value:CGFloat?,at point:CGPoint?=nil,animated:Bool=true){
-        pendingInspection=nil
+        pendingInspection=nil;pendingFocus=nil
         if !animated {photoLayer.removeAnimation(forKey:"inspection")}
         let wasFit=zoom==nil
         guard let g=geometry else {zoom=value;center=CGPoint(x:0.5,y:0.5);return}
@@ -283,6 +404,8 @@ struct Viewer:NSViewRepresentable {
     let image:CGImage?
     let preview:Bool
     let file:URL?
+    let proxy:CGImage?
+    let focus:[CGRect]
     func makeNSView(context:Context)->Viewport { viewport }
-    func updateNSView(_ v:Viewport,context:Context){v.show(image,preview:preview,file:file)}
+    func updateNSView(_ v:Viewport,context:Context){v.show(image,preview:preview,file:file,proxy:proxy,focus:focus)}
 }

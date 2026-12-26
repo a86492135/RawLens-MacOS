@@ -8,6 +8,7 @@ final class Session:ObservableObject {
     let marks:Marks
     let pipe=Pipeline(),view=Viewport()
     private let ratingsQueue=OperationQueue()
+    private let metadata=CameraMetadataCache()
     private var scanID=0
     private var sidecars=[URL:URL]()
     private(set) var scopes=[MediaScope]()
@@ -18,7 +19,12 @@ final class Session:ObservableObject {
     var bulkType:String {raw ? "RAW":scope == .jpeg ? "JPG":"常规图片"}
     init(marks:Marks=Marks()) {
         self.marks=marks
-        ratingsQueue.maxConcurrentOperationCount=2
+        view.requestDetail={ [weak self] in
+            guard let self,!self.grid,!self.adjusting,self.current==nil,let url=self.url else{return}
+            self.cancelRedraw()
+            self.requestPhotos(url,neighbours:false)
+        }
+        ratingsQueue.maxConcurrentOperationCount=ProcessInfo.processInfo.activeProcessorCount>=8 ? 4:3
         ratingsQueue.qualityOfService = .utility
     }
     @Published var opts=Options.read()
@@ -35,6 +41,30 @@ final class Session:ObservableObject {
     @Published var quick:CGImage?
     @Published var filter=Filter.all
     @Published var grid=false
+    @Published private(set) var showFocus=UserDefaults.standard.bool(forKey:"showCameraFocus")
+    var focusAreas:[CGRect] {
+        guard let url else{return []}
+        if let areas=marks.ratings[url]?.focus {return areas}
+        guard current?.url==url else{return []}
+        return current?.focusAreas ?? []
+    }
+    var focusStatus:String {
+        let count=focusAreas.count
+        if count>0 {return count==1 ? "相机对焦点":"相机对焦点 · \(count)"}
+        if let url,marks.ratings[url]==nil && scanning {return "正在读取对焦信息…"}
+        return "无可用的对焦点记录"
+    }
+    func toggleFocus(){
+        guard !grid,url != nil else{return}
+        showFocus.toggle()
+        UserDefaults.standard.set(showFocus,forKey:"showCameraFocus")
+    }
+    func inspectFocus(){
+        guard !grid,url != nil else{return}
+        guard let region=focusAreas.first else{toast(focusStatus);return}
+        if !showFocus {toggleFocus()}
+        view.inspectFocus(region)
+    }
     @Published var tileSize=168
     private(set) var catalog=[URL]()
     @Published var info=true; @Published var busy=false
@@ -89,22 +119,27 @@ final class Session:ObservableObject {
             alert("不支持此文件","请选择 RAW、JPEG、HEIC、TIFF 或 PNG 照片。");return
         }
         busy=true
+        let saved=marks.values
         DispatchQueue.global(qos:.userInitiated).async{
             do{
-                let files=try FolderFiles(dir)
+                let files=try FolderFiles(dir,marks:saved)
                 let images=files.images
+                let initial=selected.flatMap{path -> Int? in
+                    let filename=path.lastPathComponent
+                    return images.firstIndex{$0.lastPathComponent==filename}
+                } ?? 0
                 DispatchQueue.main.async{
                     self.busy=false
                     guard !images.isEmpty else {self.alert("没有找到照片","请选择含有 RAW 或常规图片的文件夹。仅读取当前目录。");return}
                     self.cancelFinderPreviews();self.pipe.clear();self.view.setZoom(nil,animated:false);self.opts.lock=0
                     self.stopRatings()
-                    self.grid=false;self.catalog=images;self.scope = .mixed
+                    self.grid=false;self.lastMove=0;self.direction=1;self.frameCost=0;self.catalog=images;self.scope = .mixed
                     self.scopes=files.scopes;self.sidecars=files.sidecars
                     self.folderVersion+=1;self.folder=dir;self.all=images;self.filter = .all;self.list=images
-                    self.recount()
+                    self.count=files.kept;self.bulkCounts=files.remaining
                     self.recent=Array(([dir.path]+self.recent.filter{$0 != dir.path}).prefix(4))
                     UserDefaults.standard.set(self.recent,forKey:"recent")
-                    self.select(selected.flatMap { path in images.firstIndex{$0.lastPathComponent==path.lastPathComponent} } ?? 0)
+                    self.select(initial)
                     self.scanRatings()
                 }
             }catch{DispatchQueue.main.async{self.busy=false;self.alert("无法读取文件夹",error.localizedDescription)}}
@@ -113,13 +148,21 @@ final class Session:ObservableObject {
     func toggleGrid(){
         guard !busy,folder != nil else{return}
         grid.toggle()
+        if grid {
+            cancelRedraw();token+=1;pipe.stopPreviews();pipe.cancelExcept()
+        }else{resumeViewer(index)}
+    }
+    private func resumeViewer(_ n:Int){
+        lastMove=0
+        if n==index,let url,current?.url==url,current?.rendered==opts,current?.image != nil {
+            if opts.prefetch && current?.previewOnly==false {requestPhotos(url);prepareWindow()}
+        }else{select(n)}
     }
     func openTile(_ item:URL){
-        guard grid,!busy else{return}
+        guard grid,!busy,let n=list.firstIndex(of:item) else{return}
         grid=false
-        guard item != url else{return}
-        view.setZoom(nil,animated:false)
-        if let n=list.firstIndex(of:item){select(n)}
+        if item != url {view.setZoom(nil,animated:false)}
+        resumeViewer(n)
     }
     func setScope(_ type:MediaScope){
         guard !busy,scope != type else{return}
@@ -130,57 +173,83 @@ final class Session:ObservableObject {
         refilter(filter,stay:old)
     }
     private func recount(){
-        count=0;bulkCounts=[:]
+        var kept=0,remaining=[Bool:Int]()
         for file in all {
-            if marks[file].keep {count+=1}
-            else {bulkCounts[file.isRAW,default:0]+=1}
+            if marks.values[file.path]?.keep==true {kept+=1}
+            else {remaining[file.isRAW,default:0]+=1}
         }
+        bulkCounts=remaining
+        if kept != count {count=kept}
     }
+    private var outstanding=0
+    private var needsRatingUpdate=false
+    private var lastRatingUpdate=0.0
+    private var selectedRead:BlockOperation?
     private func stopRatings(){
-        scanID+=1;ratingsQueue.cancelAllOperations()
+        scanID+=1;ratingsQueue.cancelAllOperations();selectedRead=nil
+        outstanding=0;needsRatingUpdate=false;lastRatingUpdate=0
         scanning=false;marks.resetRatings()
     }
-    // Scan on a background queue. Publish batches and prioritize the selected
-    // frame separately so that neither directory size nor ImageIO delays first paint.
+    // Keep just a few readers alive, regardless of folder size. Contiguous
+    // ranges avoid turning each file into a queued operation and UI update.
     private func scanRatings(){
-        let links=sidecars,id=scanID,photos=catalog
+        let links=sidecars,id=scanID,photos=catalog,reader=metadata
+        outstanding=photos.count
         scanning = !photos.isEmpty
-        let op=BlockOperation()
-        op.addExecutionBlock { [weak self,weak op] in
-            var batch=[URL:FileRating]()
-            var last=ProcessInfo.processInfo.systemUptime
-            for (i,key) in photos.enumerated() {
-                guard op?.isCancelled==false else{return}
-                let result=autoreleasepool{FileRating.read(key,sidecar:links[key])}
-                batch[key]=result
-                let final=i+1==photos.count
-                if final || i==7 || batch.count>=128 || ProcessInfo.processInfo.systemUptime-last>0.16 {
-                    let ready=batch
-                    batch.removeAll();last=ProcessInfo.processInfo.systemUptime
-                    DispatchQueue.main.async {
-                        guard let self,id==self.scanID else{return}
-                        self.marks.merge(ready)
-                        if final {self.scanning=false}
-                        if self.filter == .rated || self.filter == .best {
-                            if final || ready.values.contains(where:{$0.stars>0}) { self.refilter(self.filter) }
-                        } else if ready.values.contains(where:{$0.stars>0}) {self.objectWillChange.send()}
+        let lanes=min(ratingsQueue.maxConcurrentOperationCount-1,max(1,(photos.count+63)/64))
+        for lane in 0..<lanes {
+            let start=lane*photos.count/lanes,end=(lane+1)*photos.count/lanes
+            let op=BlockOperation()
+            op.addExecutionBlock { [weak self,weak op] in
+                var batch=[URL:FileRating]()
+                var last=ProcessInfo.processInfo.systemUptime
+                for i in start..<end {
+                    guard op?.isCancelled==false else{return}
+                    let key=photos[i]
+                    batch[key]=autoreleasepool{reader.read(key,sidecar:links[key])}
+                    let now=ProcessInfo.processInfo.systemUptime
+                    if i+1==end || batch.count>=80 || now-last>0.15 {
+                        let ready=batch
+                        batch.removeAll();last=now
+                        DispatchQueue.main.async {
+                            guard let self,id==self.scanID else{return}
+                            self.outstanding-=ready.count
+                            self.applyRatings(ready,final:self.outstanding==0)
+                        }
                     }
                 }
             }
+            ratingsQueue.addOperation(op)
         }
-        ratingsQueue.addOperation(op)
+    }
+    private func applyRatings(_ batch:[URL:FileRating],final:Bool=false) {
+        marks.merge(batch)
+        if showFocus,let url,batch[url] != nil {objectWillChange.send()}
+        if final {scanning=false}
+        needsRatingUpdate = needsRatingUpdate || batch.values.contains{$0.stars>0}
+        let now=ProcessInfo.processInfo.systemUptime
+        guard final || (needsRatingUpdate && now-lastRatingUpdate>=0.14) else{return}
+        if needsRatingUpdate {
+            if filter == .rated || filter == .best {refilter(filter)}
+            objectWillChange.send()
+        }
+        needsRatingUpdate=false;lastRatingUpdate=now
     }
     private func readSelected(_ file:URL){
+        selectedRead?.cancel();selectedRead=nil
         guard marks.ratings[file]==nil else{return}
-        let id=scanID,link=sidecars[file]
+        let id=scanID,link=sidecars[file],reader=metadata
         let work=BlockOperation()
+        selectedRead=work
         work.queuePriority = .veryHigh
         work.addExecutionBlock { [weak self,weak work] in
             guard work?.isCancelled==false else{return}
-            let result=autoreleasepool{FileRating.read(file,sidecar:link)}
+            let result=autoreleasepool{reader.read(file,sidecar:link)}
             DispatchQueue.main.async {
-                guard let self,id==self.scanID else{return}
-                self.marks.merge([file:result])
+                guard let self,id==self.scanID,let work,self.selectedRead===work else{return}
+                self.selectedRead=nil
+                guard self.marks.ratings[file]==nil else{return}
+                self.applyRatings([file:result])
                 if self.url==file {self.objectWillChange.send()}
             }
         }
@@ -198,7 +267,7 @@ final class Session:ObservableObject {
         }
         pipe.load(urls,options:opts,source:source) { [weak self] key,result in
             guard let self,key==self.url else{return}
-            self.pipe.preview.cancelAllOperations()
+            self.pipe.finished(key)
             if self.adjusting {
                 self.adjusting=false
                 if result.image==nil || result.previewOnly {
@@ -236,36 +305,50 @@ final class Session:ObservableObject {
         redraw=task
         DispatchQueue.main.asyncAfter(deadline:.now()+0.03,execute:task)
     }
+    private var lastMove=0.0
     func select(_ n:Int){
         cancelRedraw()
         view.cancelInspection()
         token+=1;let id=token
-        current=nil;quick=nil;pipe.preview.cancelAllOperations()
         if n != index {direction=n>index ? 1 : -1}
         index=max(0,min(list.count-1,n))
-        guard let url else {pipe.load([],options:opts){_,_ in};return}
+        if current != nil {current=nil}
+        if quick != nil {quick=nil}
+        guard let url,!grid else {pipe.stopPreviews();pipe.cancelExcept();return}
+        let now=ProcessInfo.processInfo.systemUptime
+        let rapid=now-lastMove<0.155
+        lastMove=now
         readSelected(url)
-        requestPhotos(url)
-        if current==nil {
-            // A cached filmstrip image is already available during most fast scrubs.
-            if let small=pipe.small.object(forKey:url as NSURL){
-                quick=small.cgImage(forProposedRect:nil,context:nil,hints:nil)
+        // Instant hits and already running prefetches can be promoted. Avoid
+        // unpacking every intervening 50 MP frame while a key is held down.
+        if rapid {
+            pipe.cancelExcept(url)
+            if let hit=pipe.cache.object(forKey:url as NSURL) {current=hit;frameCost=hit.cost}
+            let task=DispatchWorkItem { [weak self] in
+                guard let self,self.token==id,!self.grid,self.url==url else{return}
+                self.requestPhotos(url)
             }
-            let work=BlockOperation()
-            work.addExecutionBlock { [weak self,weak work] in
-                guard work?.isCancelled==false else{return}
-                let preview=autoreleasepool {thumbnail(url,edge:1900)}
-                guard work?.isCancelled==false,let preview else{return}
-                DispatchQueue.main.async {if let self,id==self.token,self.current==nil {self.quick=preview}}
-            }
-            pipe.preview.addOperation(work)
+            redraw=task
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.075,execute:task)
+        }else{requestPhotos(url)}
+        if current==nil,pipe.cachedPreview(url)==nil,let small=pipe.small.object(forKey:url as NSURL){
+            quick=small.cgImage(forProposedRect:nil,context:nil,hints:nil)
+        }
+        prepareWindow(rapid:rapid)
+    }
+    private func prepareWindow(rapid:Bool=false){
+        let id=token
+        pipe.planPreviews(list,index:index,direction:direction,rapid:rapid,enabled:opts.prefetch,
+                          needsImage:current==nil){ [weak self] preview in
+            guard let self,self.token==id,self.current==nil,!self.grid else{return}
+            self.quick=preview
         }
     }
     func move(_ offset:Int){if list.indices.contains(index+offset){select(index+offset)}}
     func refilter(_ f:Filter,stay:URL?=nil){
         let old=stay ?? url
-        filter=f
-        list=all.filter{ key in
+        if filter != f {filter=f}
+        let visible=f == .all ? all : all.filter{ key in
             switch f {
             case .all:return true
             case .kept:return marks[key].keep
@@ -274,9 +357,12 @@ final class Session:ObservableObject {
             case .best:return marks[key].stars>=4
             }
         }
-        let next=old.flatMap{list.firstIndex(of:$0)} ?? min(index,list.count-1)
-        if list.indices.contains(next),list[next]==old,let current,current.image != nil {
-            index=next
+        let next=old.flatMap{visible.firstIndex(of:$0)} ?? max(0,min(index,visible.count-1))
+        let same=visible.indices.contains(next) && visible[next]==old && url==old
+        if list != visible {list=visible}
+        if same {
+            if next != index {index=next}
+            if !grid {prepareWindow()}
         }else{select(next)}
     }
     func edit(_ stars:Int?=nil,photo:URL?=nil){
@@ -340,8 +426,9 @@ final class Session:ObservableObject {
         let reload=decodedWith != o && folder != nil
         let refreshPrefetch=opts.prefetch != o.prefetch
         o.save();opts=o
-        if reload {refresh()}
-        else if refreshPrefetch,let url,!adjusting {requestPhotos(url)}
+        if reload && grid {pipe.clear(resetThumbs:false);current=nil;quick=nil}
+        else if reload {refresh()}
+        else if refreshPrefetch,!grid,let url,!adjusting {requestPhotos(url);prepareWindow()}
     }
     func lockGain(){
         if opts.lock != 0 {change{$0.lock=0};return}
@@ -384,6 +471,7 @@ final class Session:ObservableObject {
                 if self.all.isEmpty {self.scope = .mixed;self.all=self.catalog}
                 self.recount()
                 self.refilter(self.filter)
+                if removed.isEmpty && self.current==nil {self.select(self.index)}
                 if !reason.isEmpty {self.alert("操作已停止","已移动 \(removed.count) 张，其余未处理。\n"+reason)}
                 else {self.toast("已将 \(removed.count) 张照片移到废纸篓")}
             }
