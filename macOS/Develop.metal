@@ -195,16 +195,16 @@ constant int2 offsets[12]={
     int2(-1,-1),int2(1,-1),int2(-1,1),int2(1,1),
     int2(-2,0),int2(2,0),int2(0,-2),int2(0,2)
 };
-float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c){
+float3 cleanLinear(constant Frame& f,device const ushort4* plane,int2 p,float3 c){
     const float3 coeff=float3(.2627f,.6780f,.0593f);
     float y=dot(c,coeff);
-    float strength=saturate(sqrt(float(f.chromaISO)/6400.f));
+    float strength=saturate(sqrt(float(f.ns)/6400.f));
     float shadow=1.f-smoothstep(.01f,.24f,y);
     float sigma=(.0115f+.083f*strength)*sqrt(y+.012f);
     float inv=1.f/(sigma*sigma);
     float3 delta=0;
-    float mass=1;
-    int taps=f.chromaISO<400 && y>.1f?8:12;
+    float mass=1,first=0,second=0;
+    int taps=f.ns<400 && y>.1f?8:12;
     for(int j=0;j<taps;j++){
         int2 q=clamp(p+offsets[j],int2(0),int2(f.w-1,f.h-1));
         float3 d=float3(plane[q.y*f.w+q.x].rgb)*(1.f/65535.f)-c;
@@ -213,8 +213,18 @@ float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c
         float r=1.f+inv*(dy*dy+.12f*dot(dc,dc));
         float wt=(j<4?1.f:(j<8?.8f:.62f))/(r*r);
         delta+=wt*dc;mass+=wt;
+        first+=wt*dy;second+=wt*dy*dy;
     }
-    delta*=min(1.f,.44f+.60f*strength+.32f*shadow)/mass;
+    delta*=f.chromaISO ? min(1.f,.48f+.63f*strength+.34f*shadow)/mass : 0.f;
+    // Estimate variance relative to the centre to avoid cancellation.
+    // Suppress residual sensor noise before lifting shadows with the tone curve.
+    // Attenuate only when the local spread is near the ISO-dependent noise floor.
+    if(f.nh){
+        float mean=first/mass,variance=max(0.f,second/mass-mean*mean);
+        float noise2=(.035f+.055f*strength)*sigma*sigma;
+        float confidence=noise2/(noise2+variance);
+        delta+=mean*confidence*(.22f+.27f*shadow+.26f*strength);
+    }
     // Reduce the correction uniformly if it would clip any channel.
     float3 room=select(c,1.f-c,delta>0.f);
     float3 ratio=room/max(abs(delta),1.e-9f);
@@ -222,15 +232,36 @@ float3 cleanChroma(constant Frame& f,device const ushort4* plane,int2 p,float3 c
     return c+delta*min(1.f,min(ratio.r,min(ratio.g,ratio.b)));
 }
 
+// Match correctDcp() on the CPU. DCP triplets have a 12-byte stride.
+// Interpolate hue cyclically and clamp the final saturation interval.
+float3 cameraMap(float3 c,device const packed_float3* table,uint2 size){
+    float3 a=matmul(float3x3(.83518868,.04882602,.11598230,
+                            .05401351,.92892942,.01705908,
+                            -.00234574,.03631857,.96602617),c);
+    float3 t=hsv(max(a,0.f));
+    if(t.y<1.e-5f || t.z<=0.f)return c;
+    float x=fract(t.x)*float(size.x),y=saturate(t.y)*float(size.y-1u);
+    uint h=uint(x)%size.x,s=min(uint(y),size.y-2u);
+    uint l=h*size.y+s,r=((h+1u)%size.x)*size.y+s;
+    float3 left=mix(float3(table[l]),float3(table[l+1]),y-float(s));
+    float3 right=mix(float3(table[r]),float3(table[r+1]),y-float(s));
+    float3 v=mix(left,right,fract(x));
+    a=rgb(float3(fract(t.x+v.x/360.f),saturate(t.y*v.y),max(0.f,t.z*v.z)));
+    return saturate(matmul(float3x3(1.20065165,-.05751195,-.14313612,
+                                    -.06991487,1.08060077,-.01068829,
+                                    .00554397,-.04076575,1.03522291),a));
+}
 kernel void displayRAW(constant Frame& f [[buffer(0)]],device const ushort4* plane [[buffer(1)]],
         device uchar4* target [[buffer(2)]], device const float* curve [[buffer(4)]],
-        device const ushort* encode [[buffer(5)]],uint2 pos [[thread_position_in_grid]]){
+        device const ushort* encode [[buffer(5)]],device const packed_float3* profile [[buffer(6)]],
+        constant uint2& dimensions [[buffer(7)]],uint2 pos [[thread_position_in_grid]]){
     uint2 p=(f.flip&4)?pos.yx:pos;
     if(p.x>=f.w||p.y>=f.h)return;
     if(f.flip&1)p.x=f.w-1-p.x;
     if(f.flip&2)p.y=f.h-1-p.y;
     float3 c=float3(plane[p.y*f.w+p.x].rgb)*(1.f/65535.f);
-    if(f.chromaISO)c=cleanChroma(f,plane,int2(p),c);
+    if(f.chromaISO || f.nh)c=cleanLinear(f,plane,int2(p),c);
+    if(dimensions.x)c=cameraMap(c,profile,dimensions);
     if(f.tone)c=agx(c,curve);
     uint3 i=(uint3)round(saturate(c)*65535);
     uint3 e=uint3(encode[i.x],encode[i.y],encode[i.z]);

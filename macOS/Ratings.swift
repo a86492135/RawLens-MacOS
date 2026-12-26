@@ -73,6 +73,30 @@ struct FolderFiles {
 struct SonyDirectory {
     let xmp:Data?
     let jpeg:Range<Int>?
+    private let nextIFD:Int
+    // The second directory in many Sony files holds a separate 160px JPEG.
+    // Read a single bounded window. Never follow nested offsets or decode RAW here.
+    func tinyJPEG(_ file:FileHandle) throws -> Data? {
+        guard (8...1_048_576).contains(nextIFD) else{return nil}
+        try file.seek(toOffset:UInt64(nextIFD))
+        guard let data=try file.read(upToCount:16_384),data.count>=6 else{return nil}
+        func u16(_ i:Int)->Int {Int(data[i]) | Int(data[i+1])<<8}
+        func u32(_ i:Int)->Int {u16(i) | u16(i+2)<<16}
+        let n=u16(0),end=2+n*12
+        guard n<=64,end+4<=data.count else{return nil}
+        var compression=0,start=0,length=0
+        for p in stride(from:2,to:end,by:12) where u32(p+4)==1 {
+            switch (u16(p),u16(p+2)) {
+            case (0x103,3):compression=u16(p+8)
+            case (0x201,4):start=u32(p+8)-nextIFD
+            case (0x202,4):length=u32(p+8)
+            default:break
+            }
+        }
+        guard compression==6,start>=end+4,length>=4,start+length<=data.count,
+              data[start...].starts(with:[255,216,255]) else{return nil}
+        return data.subdata(in:start..<start+length)
+    }
     let orientation:Int
     let focus:[CGRect]?
 
@@ -132,6 +156,7 @@ struct SonyDirectory {
             }
             return [CGRect(x:cx-width/2,y:cy-height/2,width:width,height:height)]
         }
+        nextIFD=u32(end)
         focus=region()
         xmp=packet
         orientation=rotation

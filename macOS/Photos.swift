@@ -160,13 +160,20 @@ func resized(_ cg:CGImage,edge:Int)->CGImage? {
 }
 // Read the camera rendition directly for the strip, grid, and transient view.
 // A full RAW render, export or high-resolution fallback still uses the decoder.
-private func sonyPreview(_ url:URL,edge:Int)->CGImage? {
+private func sonyPreview(_ url:URL,edge:Int,tinyOnly:Bool=false)->CGImage? {
     guard (1...1900).contains(edge) else{return nil}
     return SonyDirectory.read(url) { info,file -> CGImage? in
         guard let region=info.jpeg else{return nil}
-        try file.seek(toOffset:UInt64(region.lowerBound))
-        guard let bytes=try file.read(upToCount:region.count),bytes.count==region.count,
-              bytes.starts(with:[0xff,0xd8,0xff]),
+        let bytes:Data
+        if edge<=160,let tiny=try info.tinyJPEG(file) {
+            bytes=tiny
+        }else{
+            guard !tinyOnly else{return nil}
+            try file.seek(toOffset:UInt64(region.lowerBound))
+            guard let data=try file.read(upToCount:region.count),data.count==region.count else{return nil}
+            bytes=data
+        }
+        guard bytes.starts(with:[0xff,0xd8,0xff]),
               let src=CGImageSourceCreateWithData(bytes as CFData,nil),
               let props=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
               let w=props[kCGImagePropertyPixelWidth] as? Int,let h=props[kCGImagePropertyPixelHeight] as? Int,
@@ -188,6 +195,11 @@ private func sonyPreview(_ url:URL,edge:Int)->CGImage? {
     }
 }
 
+func gridPreview(_ url:URL,speculative:Bool=false)->CGImage? {
+    if let image=sonyPreview(url,edge:160,tinyOnly:speculative){return image}
+    // Do not launch a full sensor decode for a row the user may scroll past.
+    return speculative ? nil : embeddedThumbnail(url,edge:160,embeddedOnly:url.isRAW)
+}
 func thumbnail(_ url:URL,edge:Int) -> CGImage? {
     if let cg=sonyPreview(url,edge:edge){return cg}
     if let cg=embeddedThumbnail(url,edge:edge){ return cg }
@@ -284,6 +296,14 @@ final class Photo {
         sampleHistogram(full)
         ms = -start.timeIntervalSinceNow*1000
     }
+    // Dropping an evicted Metal frame can release several hundred MB.
+    // Keep the last cache reference off the main run loop.
+    deinit {
+        if Thread.isMainThread, cost >= 16_000_000 {
+            let storage=(frame,image,fitImage)
+            DispatchQueue.global(qos:.utility).async {withExtendedLifetime(storage) {}}
+        }
+    }
     private func addMetadata(_ info:[String:Any],_ url:URL) {
         let exif = info["{Exif}"] as? [String:Any] ?? [:]
         let tiff = info["{TIFF}"] as? [String:Any] ?? [:]
@@ -315,6 +335,7 @@ final class Photo {
 
 final class Pipeline {
     let full = OperationQueue(), preview = OperationQueue(), thumbs = OperationQueue()
+    let gridImages=NSCache<NSURL,CGImage>()
     let cache = NSCache<NSURL,Photo>(), small = NSCache<NSURL,NSImage>()
     // Main-thread subscriptions. A cell can disappear during a mode change
     // without cancelling a second cell's request for the same photo.
@@ -347,6 +368,7 @@ final class Pipeline {
         job.op.addExecutionBlock { [weak self,weak job] in
             guard job?.op.isCancelled==false else{return}
             let cg=autoreleasepool{rendition.flatMap{resized($0,edge:edge)} ?? thumbnail(url,edge:edge)}
+            guard job?.op.isCancelled==false else{return}
             DispatchQueue.main.async {
                 guard let self,let job,self.thumbnails[url]===job else{return}
                 self.thumbnails[url]=nil
@@ -447,6 +469,7 @@ final class Pipeline {
         preview.maxConcurrentOperationCount = limited ? 1:(wide ? 3:2)
         renditions.totalCostLimit = limited ? 18_000_000:min(160_000_000,Int(hardware.physicalMemory/110))
         renditions.countLimit = limited ? 2:18
+        gridImages.totalCostLimit = limited ? 12*1024*1024:112*1024*1024
         small.totalCostLimit = limited ? 24*1024*1024:96*1024*1024
         cache.totalCostLimit = limited ? 300_000_000 : min(Int(hardware.physicalMemory/10),2_500_000_000)
     }
@@ -468,7 +491,7 @@ final class Pipeline {
             self.constrained = !flags.intersection([.warning,.critical]).isEmpty
             self.tune()
             if self.constrained {
-                self.cache.removeAllObjects();self.small.removeAllObjects();self.renditions.removeAllObjects()
+                self.gridImages.removeAllObjects();self.cache.removeAllObjects();self.small.removeAllObjects();self.renditions.removeAllObjects()
                 for (url,op) in self.previewJobs where url != self.wantedPreview {
                     op.cancel();self.previewJobs[url]=nil
                 }
@@ -488,7 +511,7 @@ final class Pipeline {
         version+=1
         pending.values.forEach{$0.cancel()}
         full.cancelAllOperations();stopPreviews()
-        if resetThumbs {renditions.removeAllObjects();thumbs.cancelAllOperations();thumbnails.removeAll();small.removeAllObjects()}
+        if resetThumbs {gridImages.removeAllObjects();renditions.removeAllObjects();thumbs.cancelAllOperations();thumbnails.removeAll();small.removeAllObjects()}
         cache.removeAllObjects();pending.removeAll()
     }
     func cancelExcept(_ url:URL?=nil){
@@ -538,6 +561,7 @@ final class Pipeline {
             op.addExecutionBlock { [weak self,weak op] in
                 guard op?.isCancelled == false else {return}
                 let result = autoreleasepool { Photo(url,options,request:request,source:prior) }
+                guard op?.isCancelled==false else{return}
                 DispatchQueue.main.async {
                     guard let self,self.version==id,let op,!op.isCancelled,self.pending[url]?.op===op else{return}
                     self.pending[url]=nil

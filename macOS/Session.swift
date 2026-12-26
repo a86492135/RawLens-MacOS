@@ -29,19 +29,28 @@ final class Session:ObservableObject {
     }
     @Published var opts=Options.read()
     @Published var folder:URL?
-    @Published var list=[URL]()
-    @Published var index=0
-    @Published var current:Photo?
+    private(set) var listRevision=0
+    @Published var list=[URL]() {didSet{listRevision &+= 1}}
+    // Publish the URL index, current RAW and camera preview atomically.
+    // A cache hit must never expose a transient blank or the last photo's AF.
+    private struct Selection {
+        var index:Int
+        var current:Photo?
+        var quick:CGImage?
+    }
+    @Published private var selection=Selection(index:0)
+    var index:Int {selection.index}
+    var current:Photo? {selection.current}
+    var quick:CGImage? {selection.quick}
     @Published private(set) var adjusting=false
     private var redraw:DispatchWorkItem?
     private func cancelRedraw(){
         redraw?.cancel();redraw=nil
         if adjusting {adjusting=false}
     }
-    @Published var quick:CGImage?
     @Published var filter=Filter.all
     @Published var grid=false
-    @Published private(set) var showFocus=UserDefaults.standard.bool(forKey:"showCameraFocus")
+    @Published private(set) var showFocus=UserDefaults.standard.object(forKey:"showCameraFocus") as? Bool ?? true
     var focusAreas:[CGRect] {
         guard let url else{return []}
         if let areas=marks.ratings[url]?.focus {return areas}
@@ -69,6 +78,9 @@ final class Session:ObservableObject {
     private(set) var catalog=[URL]()
     @Published var info=true; @Published var busy=false
     @Published var count=0
+    @Published private(set) var keptInFolder=0
+    @Published private(set) var copyStatus:String?
+    var cardFiles:[URL] {catalog.filter{marks.values[$0.path]?.keep==true}}
     @Published var folderVersion=0
     @Published var note=""
     @Published var dropping=false
@@ -94,9 +106,9 @@ final class Session:ObservableObject {
     }
     func closeFolder(){
         guard !busy else{return}
-        cancelFinderPreviews();cancelRedraw();token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);current=nil;quick=nil
+        cancelFinderPreviews();cancelRedraw();token+=1;pipe.clear();view.show(nil);view.setZoom(nil,animated:false);selection=Selection(index:0)
         stopRatings();scopes=[];sidecars=[:];bulkCounts=[:];scope = .mixed
-        grid=false;catalog=[];folder=nil;list=[];all=[];count=0;index=0;opts.lock=0
+        grid=false;catalog=[];folder=nil;list=[];all=[];count=0;keptInFolder=0;opts.lock=0
     }
     func choose(){choose(at:folder)}
     func choose(at location:URL?){
@@ -136,7 +148,7 @@ final class Session:ObservableObject {
                     self.grid=false;self.lastMove=0;self.direction=1;self.frameCost=0;self.catalog=images;self.scope = .mixed
                     self.scopes=files.scopes;self.sidecars=files.sidecars
                     self.folderVersion+=1;self.folder=dir;self.all=images;self.filter = .all;self.list=images
-                    self.count=files.kept;self.bulkCounts=files.remaining
+                    self.count=files.kept;self.keptInFolder=files.kept;self.bulkCounts=files.remaining
                     self.recent=Array(([dir.path]+self.recent.filter{$0 != dir.path}).prefix(4))
                     UserDefaults.standard.set(self.recent,forKey:"recent")
                     self.select(initial)
@@ -224,14 +236,15 @@ final class Session:ObservableObject {
     }
     private func applyRatings(_ batch:[URL:FileRating],final:Bool=false) {
         marks.merge(batch)
-        if showFocus,let url,batch[url] != nil {objectWillChange.send()}
+        let visibleChange=url.map{batch[$0] != nil} ?? false
+        if visibleChange && !final {objectWillChange.send()}
         if final {scanning=false}
         needsRatingUpdate = needsRatingUpdate || batch.values.contains{$0.stars>0}
         let now=ProcessInfo.processInfo.systemUptime
         guard final || (needsRatingUpdate && now-lastRatingUpdate>=0.14) else{return}
         if needsRatingUpdate {
             if filter == .rated || filter == .best {refilter(filter)}
-            objectWillChange.send()
+            if !visibleChange && !final {objectWillChange.send()}
         }
         needsRatingUpdate=false;lastRatingUpdate=now
     }
@@ -250,7 +263,6 @@ final class Session:ObservableObject {
                 self.selectedRead=nil
                 guard self.marks.ratings[file]==nil else{return}
                 self.applyRatings([file:result])
-                if self.url==file {self.objectWillChange.send()}
             }
         }
         ratingsQueue.addOperation(work)
@@ -280,7 +292,7 @@ final class Session:ObservableObject {
             }
             if self.current !== result {
                 self.frameCost=result.cost
-                self.current=result;self.quick=nil
+                self.selection=Selection(index:self.index,current:result)
             }
         }
     }
@@ -311,10 +323,20 @@ final class Session:ObservableObject {
         view.cancelInspection()
         token+=1;let id=token
         if n != index {direction=n>index ? 1 : -1}
-        index=max(0,min(list.count-1,n))
-        if current != nil {current=nil}
-        if quick != nil {quick=nil}
-        guard let url,!grid else {pipe.stopPreviews();pipe.cancelExcept();return}
+        let target=max(0,min(list.count-1,n))
+        guard !grid,list.indices.contains(target) else {
+            selection=Selection(index:target)
+            pipe.stopPreviews();pipe.cancelExcept()
+            return
+        }
+        let url=list[target],key=url as NSURL
+        let hit=pipe.cache.object(forKey:key)
+        var preview:CGImage?
+        if let hit {frameCost=hit.cost}
+        else {
+            preview=pipe.cachedPreview(url) ?? pipe.small.object(forKey:key)?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+        }
+        selection=Selection(index:target,current:hit,quick:preview)
         let now=ProcessInfo.processInfo.systemUptime
         let rapid=now-lastMove<0.155
         lastMove=now
@@ -323,7 +345,6 @@ final class Session:ObservableObject {
         // unpacking every intervening 50 MP frame while a key is held down.
         if rapid {
             pipe.cancelExcept(url)
-            if let hit=pipe.cache.object(forKey:url as NSURL) {current=hit;frameCost=hit.cost}
             let task=DispatchWorkItem { [weak self] in
                 guard let self,self.token==id,!self.grid,self.url==url else{return}
                 self.requestPhotos(url)
@@ -331,9 +352,6 @@ final class Session:ObservableObject {
             redraw=task
             DispatchQueue.main.asyncAfter(deadline:.now()+0.075,execute:task)
         }else{requestPhotos(url)}
-        if current==nil,pipe.cachedPreview(url)==nil,let small=pipe.small.object(forKey:url as NSURL){
-            quick=small.cgImage(forProposedRect:nil,context:nil,hints:nil)
-        }
         prepareWindow(rapid:rapid)
     }
     private func prepareWindow(rapid:Bool=false){
@@ -341,7 +359,7 @@ final class Session:ObservableObject {
         pipe.planPreviews(list,index:index,direction:direction,rapid:rapid,enabled:opts.prefetch,
                           needsImage:current==nil){ [weak self] preview in
             guard let self,self.token==id,self.current==nil,!self.grid else{return}
-            self.quick=preview
+            if self.quick !== preview {self.selection.quick=preview}
         }
     }
     func move(_ offset:Int){if list.indices.contains(index+offset){select(index+offset)}}
@@ -361,7 +379,7 @@ final class Session:ObservableObject {
         let same=visible.indices.contains(next) && visible[next]==old && url==old
         if list != visible {list=visible}
         if same {
-            if next != index {index=next}
+            if next != index {selection.index=next}
             if !grid {prepareWindow()}
         }else{select(next)}
     }
@@ -372,6 +390,7 @@ final class Session:ObservableObject {
         do {
             try marks.set(next,for:file,ratingEdited:stars != nil)
             if stars==nil {
+                keptInFolder += next.keep ? 1 : -1
                 count += next.keep ? 1 : -1
                 bulkCounts[file.isRAW,default:0] += next.keep ? -1:1
             }
@@ -426,7 +445,7 @@ final class Session:ObservableObject {
         let reload=decodedWith != o && folder != nil
         let refreshPrefetch=opts.prefetch != o.prefetch
         o.save();opts=o
-        if reload && grid {pipe.clear(resetThumbs:false);current=nil;quick=nil}
+        if reload && grid {pipe.clear(resetThumbs:false);selection=Selection(index:index)}
         else if reload {refresh()}
         else if refreshPrefetch,!grid,let url,!adjusting {requestPhotos(url);prepareWindow()}
     }
@@ -466,6 +485,7 @@ final class Session:ObservableObject {
             DispatchQueue.main.async{
                 self.busy=false; self.pipe.clear(resetThumbs:false)
                 self.catalog.removeAll{removed.contains($0)}
+                self.keptInFolder=self.cardFiles.count
                 self.all.removeAll{removed.contains($0)}
                 self.scopes=MediaScope.allCases.filter{type in type == .mixed || self.catalog.contains(where:type.accepts)}
                 if self.all.isEmpty {self.scope = .mixed;self.all=self.catalog}
@@ -477,13 +497,67 @@ final class Session:ObservableObject {
             }
         }
     }
+    private func copyCard(){
+        guard !busy,let source=folder else{return}
+        let files=cardFiles
+        guard !files.isEmpty else{toast("请先点击照片左上角的圆圈保留照片");return}
+        let panel=NSOpenPanel()
+        panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.canCreateDirectories=false
+        panel.prompt="选择文件夹"
+        panel.message="选择保存位置，下一步将新建文件夹，拷贝当前目录中全部 \(files.count) 张已保留的原片。"
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        let parent:URL
+        do {parent=try CardCopy.destination(url,source:source)}
+        catch{alert("请更换保存位置",error.localizedDescription);return}
+        let input=NSTextField(frame:NSRect(x:0,y:0,width:340,height:26))
+        input.placeholderString="输入新文件夹名称"
+        input.setAccessibilityLabel("新文件夹名称")
+        let prompt=NSAlert()
+        prompt.messageText="新建拷卡文件夹"
+        prompt.accessoryView=input
+        prompt.addButton(withTitle:"新建并拷卡");prompt.addButton(withTitle:"取消")
+        prompt.window.initialFirstResponder=input
+        prompt.informativeText="保存到 \(parent.path)\n仅复制 \(files.count) 张已保留的原片，包含筛选隐藏的照片。"
+        while true {
+            guard prompt.runModal() == .alertFirstButtonReturn else{return}
+            do {_=try CardCopy.target(in:parent,name:input.stringValue);break}
+            catch{prompt.informativeText=error.localizedDescription}
+        }
+        let name=input.stringValue
+        busy=true;copyStatus="正在拷卡  0 / \(files.count)"
+        DispatchQueue.global(qos:.userInitiated).async{
+            let result=Result {
+                var last=0.0
+                return try CardCopy.run(files,source:source,parent:parent,name:name){done in
+                    let now=ProcessInfo.processInfo.systemUptime
+                    guard now-last>=0.1 || done==files.count else{return}
+                    last=now
+                    DispatchQueue.main.async {self.copyStatus="正在拷卡  \(done) / \(files.count)"}
+                }
+            }
+            DispatchQueue.main.async {
+                self.copyStatus=nil;self.busy=false
+                switch result {
+                case .success(let path):
+                    let panel=NSAlert();panel.messageText="拷卡完成，共 \(files.count) 张"
+                    panel.informativeText=path.path
+                    panel.addButton(withTitle:"完成");panel.addButton(withTitle:"在访达中打开")
+                    if panel.runModal() == .alertSecondButtonReturn {NSWorkspace.shared.open(path)}
+                case .failure(let error):self.alert("拷卡已停止",error.localizedDescription)
+                }
+            }
+        }
+    }
     func copyKept(){
-        guard !grid else{return}
+        if grid {copyCard();return}
         let files=all.filter{marks[$0].keep}
         guard !files.isEmpty,!busy else{return}
-        let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=true;p.prompt="复制到这里"
+        let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=false;p.prompt="复制到这里"
         if p.runModal() != .OK {return}
-        guard let target=p.url else{return}
+        guard let url=p.url,let folder else{return}
+        let target:URL
+        do {target=try CardCopy.destination(url,source:folder)}
+        catch{alert("请更换保存位置",error.localizedDescription);return}
         busy=true
         DispatchQueue.global(qos:.utility).async{
             var n=0,first=""

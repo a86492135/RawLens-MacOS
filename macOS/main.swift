@@ -119,6 +119,10 @@ class Delegate:NSObject,NSApplicationDelegate,NSMenuItemValidation {
     @objc func closeFolder(){s.closeFolder()}
     @objc func choose(){s.choose()}
     func validateMenuItem(_ item:NSMenuItem)->Bool {
+        if item.action == #selector(exportPhotos) {
+            item.title=s.grid ? "一键拷卡…":"复制已保留的原片…"
+            return !s.busy && (s.grid ? s.keptInFolder:s.count)>0
+        }
         if item.action == #selector(focus) {
             item.state=s.showFocus ? .on:.off
             return s.url != nil && !s.grid
@@ -144,7 +148,7 @@ class Delegate:NSObject,NSApplicationDelegate,NSMenuItemValidation {
     @objc func toggle(){if !s.grid{s.info.toggle()}}
     private lazy var aboutWindow = AboutPanel()
     @objc func about(){aboutWindow.makeKeyAndOrderFront(nil)}
-    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n⌘J　显示或隐藏对焦点\n⇧⌘J　放大到对焦点\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⇧⌘P　用 Photoshop 打开原片\n⌘E　复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n点网格下方的星星可以直接评分。\n在星级菜单可恢复文件评分。星级和保留彼此独立。")}
+    @objc func keys(){s.alert("选片快捷键","O　打开文件夹或照片\n← / →　上一张 / 下一张\nZ / F　实际像素 / 适应窗口\n⌘J　显示或隐藏对焦点\n⇧⌘J　放大到对焦点\n单击直达 100%，再单击或右键适应窗口\n⌘2　切换网格与单张，Esc 返回单张\n滚轮或捏合缩放，放大后拖动平移\n\(s.opts.key.uppercased()) / 空格　切换保留\n1–5　评分，再按一次或按 0 清除\nDelete　移到废纸篓（需确认）\n⇧⌘P　用 Photoshop 打开原片\n⌘E　网格中一键拷卡，单张中复制已保留的原片\nI　切换信息面板\nL　锁定或释放 AgX 增益\nS / D　锐化 / 去马赛克\nC / P　相机矩阵 / DCP\n\n点左上角圆圈保留，点网格下方星星评分。\n在星级菜单可恢复文件评分。星级和保留彼此独立。")}
 }
 let app=NSApplication.shared
 let delegate=Delegate()

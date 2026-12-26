@@ -3,6 +3,22 @@ import SwiftUI
 import AppKit
 import QuartzCore
 
+struct FilmstripLayout {
+    static let step:CGFloat=113
+    let count:Int
+    let width:CGFloat
+    var total:CGFloat {max(width,CGFloat(count)*Self.step)}
+    func centered(on index:Int)->CGFloat {
+        min(total-width,max(0,((CGFloat(index)+0.5)*Self.step-width/2).rounded()))
+    }
+    func visible(at offset:CGFloat)->Range<Int> {
+        let x=max(0,min(offset,total-width))
+        let start=max(0,Int(floor(x/Self.step))-2)
+        let end=min(count,Int(ceil((x+width)/Self.step))+2)
+        return start..<end
+    }
+}
+
 // Zoom is in physical display pixels per image pixel. Keep all geometry
 // in view points except at this boundary, including on a second display.
 struct PhotoGeometry {
@@ -217,8 +233,8 @@ final class Viewport:NSView {
         refreshFocus(scale:k,geometry:g)
         let density=k*g.backing
         let proxyUsable=proxy.map{g.fit<=CGFloat($0.width)/g.image.width} ?? false
-        let detail=(!preview && zoom != nil && max(g.image.width,g.image.height)>4096 &&
-            density>(proxyUsable ? 0.50:0.94)) ? g.detailArea(r,padding:192):nil
+        let detail=(proxyUsable && !preview && zoom != nil && max(g.image.width,g.image.height)>4096 &&
+            density>0.50) ? g.detailArea(r,padding:192):nil
         let huge=detail.map{$0.crop.width*$0.crop.height>18_000_000} ?? false
         let base=(proxyUsable && !huge) ? proxy:picture
         if displayed !== base {
@@ -283,6 +299,9 @@ final class Viewport:NSView {
     func inspectFocus(_ region:CGRect){
         let target=CGPoint(x:region.midX,y:1-region.midY)
         if preview || geometry==nil {
+            // Start panning immediately on an available camera rendition.
+            // Resolve the exact 1:1 geometry when sensor pixels arrive.
+            if preview,geometry != nil {inspect(target)}
             pendingFocus=target
             requestDetail?()
         }else{inspect(target)}
@@ -377,6 +396,7 @@ final class Viewport:NSView {
         dragged=true
         guard let g=geometry,zoom != nil else{return}
         NSCursor.closedHand.set()
+        pendingFocus=nil;pendingInspection=nil
         let r=g.rect(zoom,center)
         center.x-=(p.x-previous.x)/r.width;center.y-=(p.y-previous.y)/r.height
         previous=p;photoLayer.removeAnimation(forKey:"inspection");position()
@@ -408,4 +428,24 @@ struct Viewer:NSViewRepresentable {
     let focus:[CGRect]
     func makeNSView(context:Context)->Viewport { viewport }
     func updateNSView(_ v:Viewport,context:Context){v.show(image,preview:preview,file:file,proxy:proxy,focus:focus)}
+}
+
+// Fixed geometry permits O(1) jumps between arbitrary rows, including via the scroller.
+struct GridLayout:Equatable {
+    let width:CGFloat,columns:Int,cell:CGFloat,pitch:CGFloat,count:Int
+    init(width:CGFloat,minimum:Int,count:Int) {
+        self.width=width;self.count=count
+        columns=max(1,Int((width-24)/CGFloat(minimum+12)))
+        cell=max(1,floor((width-24)/CGFloat(columns))-12)
+        pitch=round(cell/1.5)+62
+    }
+    var height:CGFloat {36+CGFloat((count+columns-1)/columns)*pitch}
+    func frame(_ index:Int)->CGRect {
+        CGRect(x:18+CGFloat(index%columns)*(cell+12),y:18+CGFloat(index/columns)*pitch,width:cell,height:pitch-17)
+    }
+    func range(_ visible:CGRect,extra:Int=0)->Range<Int> {
+        let first=max(0,Int(floor((visible.minY-18)/pitch))-extra)
+        let last=max(first,Int(ceil((visible.maxY-18)/pitch))+extra)
+        return min(first*columns,count)..<min(last*columns,count)
+    }
 }

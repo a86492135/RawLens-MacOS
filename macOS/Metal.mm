@@ -52,12 +52,14 @@ NSString *RLMetalStatus(){return engine().status;}
 // It remains read-only across rapid EV changes and concurrent requests.
 struct ExposureSource {
     Params params;
-    id<MTLBuffer> linear;
+    id<MTLBuffer> linear,profile;
+    uint hues=0,sats=0;
     float gain;
     int p50;
 };
 
-static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
+static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out,
+                   const float *table=nullptr,uint hues=0,uint sats=0) try {
     const auto prior=out.exposureSource;
     Params p{};
     if(prior) p=prior->params;
@@ -74,6 +76,15 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
     // The upload buffer is owned by the serialized engine until both
     // command buffers complete. Never pool the per-photo output buffers.
     id<MTLBuffer> bins=allocate(4100), sensor=nil, linear=nil;
+    // The DCP hue/saturation map belongs to this photo, including EV re-renders.
+    id<MTLBuffer> profile=nil;
+    if(prior){
+        profile=prior->profile; hues=prior->hues; sats=prior->sats;
+    }else if(hues || sats){
+        if(!table || hues<2 || hues>360 || sats<2 || sats>256)return false;
+        profile=upload(table,sizeof(float)*3*hues*sats);
+        if(!profile)return false;
+    }
     e.recycleLater();
     if(prior) linear=prior->linear;
     else {
@@ -117,6 +128,11 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
         [enc setBuffer:bins offset:0 atIndex:3];
         if(curve)[enc setBuffer:curve offset:0 atIndex:4];
         if(encode)[enc setBuffer:encode offset:0 atIndex:5];
+        if(index==3){
+            const uint dims[]={hues,sats};
+            [enc setBuffer:(profile ?: bins) offset:0 atIndex:6];
+            [enc setBytes:dims length:sizeof dims atIndex:7];
+        }
         if(index==4){
             const uint makeFit=fit!=nil;
             [enc setBuffer:(fit ?: bins) offset:(fit ? 0:4096) atIndex:4];
@@ -189,6 +205,7 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
     }
     if(p.tone && count*12<=dev.recommendedMaxWorkingSetSize/5 && count*12<=800000000){
         auto source=std::make_shared<ExposureSource>();
+        source->profile=profile;source->hues=hues;source->sats=sats;
         source->params=p;source->linear=linear;source->gain=gain;source->p50=p50;
         out.exposureSource=std::move(source);
     }
@@ -197,8 +214,9 @@ static bool render(LibRaw *raw,const DecodeOptions &opt,ImageData &out) try {
     return true;
 }catch(...){return false;}
 
-bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out) {
-    return render(&raw,opt,out);
+bool MetalDevelop(LibRaw &raw,const DecodeOptions &opt,ImageData &out,
+                  const float *table,uint hues,uint sats) {
+    return render(&raw,opt,out,table,hues,sats);
 }
 bool MetalReExpose(ImageData &out,const DecodeOptions &opt) {
     return out.exposureSource && render(nullptr,opt,out);

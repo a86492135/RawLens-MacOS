@@ -41,5 +41,12 @@ inline int textureDelta(int y,int l,int r,int u,int d,int ul,int ur,int dl,int d
                         int amount,int threshold,bool smoothNoise) {
     int h=ridgeSupport(2*y-u-d,2*l-ul-dl,2*r-ur-dr);
     int v=ridgeSupport(2*y-l-r,2*u-ul-ur,2*d-dl-dr);
-    return detailDelta(y,l,r,u,d,amount,threshold,smoothNoise,h>v?h:v,l+r+u+d-ul-ur-dl-dr);
+    // A fine diagonal (e.g. an aircraft edge) can be flat across both axes.
+    // Demand support in both directions along the line, rejecting isolated dots.
+    int diag=ridgeSupport(4*y-l-r-u-d,2*ul-l-u,2*dr-r-d);
+    int anti=ridgeSupport(4*y-l-r-u-d,2*ur-r-u,2*dl-l-d);
+    int support=h>v?h:v;
+    if(diag>support)support=diag;
+    if(anti>support)support=anti;
+    return detailDelta(y,l,r,u,d,amount,threshold,smoothNoise,support,l+r+u+d-ul-ur-dl-dr);
 }

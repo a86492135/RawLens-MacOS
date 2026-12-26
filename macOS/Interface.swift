@@ -59,12 +59,97 @@ struct Thumb:View,Equatable {
     }
 }
 
-private final class StripMotion:ObservableObject {
-    var last=0.0
-    var index=0
+// Keep the scroll extent for the entire folder, but give SwiftUI only the
+// cells in and just beyond the clip. Selection no longer walks all the IDs.
+private struct VisibleStrip:View {
+    struct Item:Equatable,Identifiable {
+        let id:URL
+        let index:Int
+        let selected:Bool
+        let mark:Mark
+    }
+    let items:[Item]
+    let session:Session
+    var body:some View {
+        HStack(spacing:0) {
+            ForEach(items){ item in
+                Button {
+                    guard session.list.indices.contains(item.index),
+                          session.list[item.index]==item.id else{return}
+                    session.select(item.index)
+                } label:{
+                    Thumb(url:item.id,pipe:session.pipe,selected:item.selected,mark:item.mark).equatable()
+                }.buttonStyle(.plain).frame(width:FilmstripLayout.step,height:78)
+                    .help(item.id.lastPathComponent).accessibilityLabel(item.id.lastPathComponent)
+            }
+        }
+    }
+}
+private final class StripScroller:NSScrollView {
+    private let track=NSView()
+    private var host:NSHostingView<VisibleStrip>?
+    private weak var session:Session?
+    private var selected:Int?
+    private var lastWidth:CGFloat=0
+    private var syncing=false
+    override init(frame:NSRect){
+        super.init(frame:frame)
+        drawsBackground=false
+        hasVerticalScroller=false
+        hasHorizontalScroller=false
+        verticalScrollElasticity = .none
+        documentView=track
+        contentView.postsBoundsChangedNotifications=true
+        NotificationCenter.default.addObserver(self,selector:#selector(updateCells),
+            name:NSView.boundsDidChangeNotification,object:contentView)
+    }
+    required init?(coder:NSCoder){fatalError()}
+    override func layout(){super.layout();sync()}
+    func sync(_ model:Session?=nil){
+        if let model {session=model}
+        guard let session,!syncing,contentSize.width>0 else{return}
+        syncing=true
+        defer {syncing=false;updateCells()}
+        let width=contentSize.width
+        let layout=FilmstripLayout(count:session.list.count,width:width)
+        let size=NSSize(width:layout.total,height:contentSize.height)
+        let resized=track.frame.size.width != size.width || lastWidth != width
+        if track.frame.size != size {track.setFrameSize(size)}
+        if resized || selected != session.index {
+            let x=layout.centered(on:session.index)
+            contentView.scroll(to:NSPoint(x:x,y:0))
+            reflectScrolledClipView(contentView)
+            selected=session.index
+        }
+        lastWidth=width
+    }
+    @objc private func updateCells(){
+        guard !syncing,let session,contentSize.width>0 else{return}
+        let layout=FilmstripLayout(count:session.list.count,width:contentSize.width)
+        let range=layout.visible(at:contentView.bounds.minX)
+        let items=range.map{ i in
+            let url=session.list[i]
+            return VisibleStrip.Item(id:url,index:i,selected:i==session.index,mark:session.marks[url])
+        }
+        if let host {
+            if host.rootView.items != items {host.rootView=VisibleStrip(items:items,session:session)}
+        }else{
+            let view=NSHostingView(rootView:VisibleStrip(items:items,session:session))
+            view.sizingOptions=[]
+            track.addSubview(view)
+            host=view
+        }
+        let step=FilmstripLayout.step
+        let frame=NSRect(x:CGFloat(range.lowerBound)*step,y:0,width:CGFloat(range.count)*step,height:78)
+        if host?.frame != frame {host?.frame=frame}
+    }
+}
+private struct Filmstrip:NSViewRepresentable {
+    @ObservedObject var session:Session
+    func makeNSView(context:Context)->StripScroller {StripScroller(frame:.zero)}
+    func updateNSView(_ scroll:StripScroller,context:Context){scroll.sync(session)}
 }
 struct Strip:View {
-    @StateObject private var motion=StripMotion()
     @ObservedObject var s:Session
     var body:some View {
         HStack(spacing:10){
@@ -74,28 +159,7 @@ struct Strip:View {
                 Text("保留 \(s.count)").font(.caption).foregroundStyle(.secondary)
             }.padding(.leading,14).fixedSize()
             Divider().frame(height:54)
-            ScrollViewReader{ proxy in
-            ScrollView(.horizontal,showsIndicators:false){
-                LazyHStack(spacing:7){
-                    ForEach(s.list.indices,id:\.self){ i in
-                        let u=s.list[i]
-                        Button {s.select(i)} label:{Thumb(url:u,pipe:s.pipe,selected:i==s.index,mark:s.marks[u]).equatable().id(u)}
-                            .buttonStyle(.plain).id(i).help(u.lastPathComponent)
-                    }
-                }.padding(.horizontal,4)
-            }.frame(height:78)
-            .onChange(of:s.url){url in
-                guard url != nil else{return}
-                let now=ProcessInfo.processInfo.systemUptime
-                let nearby=abs(s.index-motion.index)<10 && now-motion.last>0.10
-                motion.last=now;motion.index=s.index
-                withAnimation(nearby ? ease(0.255):nil){proxy.scrollTo(s.index,anchor:.center)}
-            }
-            .onAppear {
-                motion.index=s.index
-                if s.index>0 { DispatchQueue.main.async{proxy.scrollTo(s.index,anchor:.center)} }
-            }
-            }
+            Filmstrip(session:s).frame(maxWidth:.infinity).frame(height:78)
         }.padding(.trailing,10).frame(height:92)
         .background(.ultraThinMaterial)
         .background(GlassLight()).clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
@@ -125,22 +189,6 @@ struct RatingMenu:View {
     }
 }
 
-private struct GridRating:View {
-    let stars:Int
-    let rate:(Int)->Void
-    var body:some View {
-        HStack(spacing:0) {
-            ForEach(1...5,id:\.self){ i in
-                Button{rate(i)} label:{
-                    Image(systemName:i<=stars ? "star.fill":"star")
-                        .foregroundStyle(i<=stars ? Color.yellow:Color.white.opacity(0.32))
-                        .frame(width:20,height:20).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(i==stars ? "清除评分":"\(i) 星")
-                  .accessibilityLabel("\(i) 星").accessibilityValue(i<=stars ? "已选":"未选")
-            }
-        }.font(.system(size:11,weight:.medium))
-    }
-}
 struct PhotoshopButton:View {
     @ObservedObject var s:Session
     var body:some View {
@@ -155,45 +203,6 @@ struct PhotoshopButton:View {
             .accessibilityLabel("导入 PS").help("用 Photoshop 打开当前原片  ⇧⌘P")
     }
 }
-struct FolderGrid:View {
-    @ObservedObject var s:Session
-    var body:some View{
-        ScrollViewReader { reader in
-            ScrollView{
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:CGFloat(s.tileSize)),spacing:12)],spacing:17){
-                    ForEach(s.list,id:\.self){u in
-                        let mark=s.marks[u]
-                        VStack(spacing:3){
-                          Button{ s.openTile(u) }label:{
-                            VStack(spacing:6){
-                                Color(white:0.078).aspectRatio(1.5,contentMode:.fit)
-                                    .overlay{Thumb(url:u,pipe:s.pipe,selected:u==s.url,mark:mark,tile:true).equatable()}
-                                    .cornerRadius(12)
-                                Text(u.lastPathComponent).font(.system(size:11,weight:.medium))
-                                    .foregroundStyle(u==s.url ? .white:Color.secondary)
-                                    .lineLimit(1).truncationMode(.middle)
-                            }.contentShape(Rectangle())
-                          }.buttonStyle(.plain).help(u.lastPathComponent)
-                          GridRating(stars:mark.stars){s.edit($0,photo:u)}
-                        }.contextMenu {
-                            Button("用 Photoshop 打开原片"){s.openPhotoshop(u)}.disabled(s.openingPS || s.busy)
-                            Divider()
-                            Button("清除评分"){s.edit(0,photo:u)}
-                            Button("恢复文件评分"){s.restoreRating(u)}.disabled(!s.marks.overridden(u))
-                            Button(mark.keep ? "取消保留":"保留"){s.edit(photo:u)}
-                        }
-                    }
-                }.padding(18)
-            }.onAppear{
-                if s.index>0,let url=s.url {DispatchQueue.main.async{reader.scrollTo(url,anchor:.center)}}
-            }.onChange(of:s.tileSize){_ in
-                if let url=s.url {reader.scrollTo(url,anchor:.center)}
-            }
-        }.background(base)
-            .overlay{if s.list.isEmpty {Text(s.scanning ? "正在读取评分…":"没有符合条件的照片").foregroundStyle(.secondary)}}
-    }
-}
-
 struct Workbench:View {
     @ObservedObject var s:Session
 
@@ -281,6 +290,11 @@ struct Workbench:View {
                     .background(s.grid ? accent:Color.white.opacity(0.09),in:Capsule()).contentShape(Capsule())
             }.buttonStyle(.plain).help(s.grid ? "返回单张  ⌘2 / Esc":"网格预览当前列表  ⌘2")
             if s.grid{
+                Button(action:s.copyKept){
+                    Label("一键拷卡 · \(s.keptInFolder)",systemImage:"externaldrive.badge.plus")
+                        .font(.system(size:12,weight:.semibold)).monospacedDigit().fixedSize()
+                }.buttonStyle(.borderedProminent).disabled(s.busy || s.keptInFolder==0)
+                    .help("点击照片左上角圆圈保留，拷贝整个文件夹中已保留的原片  ⌘E")
                 Picker("缩略图大小",selection:$s.tileSize){
                     Text("小").tag(112);Text("中").tag(168);Text("大").tag(234)
                 }.pickerStyle(.segmented).labelsHidden().frame(width:136)
@@ -413,7 +427,7 @@ struct Workbench:View {
                     .transition(pageTransition)
             }
             if !s.note.isEmpty{Text(s.note).padding(12).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}
-            if s.busy {Color.black.opacity(0.4);ProgressView("正在处理…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}
+            if s.busy {Color.black.opacity(0.4);ProgressView(s.copyStatus ?? "正在处理…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))}
         }
         .animation(ease(0.25),value:s.folder==nil)
         .overlay(RoundedRectangle(cornerRadius:10).stroke(s.dropping ? accent:.clear,lineWidth:3))

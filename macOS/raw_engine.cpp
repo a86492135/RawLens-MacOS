@@ -20,7 +20,7 @@ template<class F> static void parallelRows(int first,int end,F fn) {
         (*static_cast<decltype(stripe)*>(ctx))(int(i));
     });
 }
-bool MetalDevelop(LibRaw &,const DecodeOptions &, ImageData &);
+bool MetalDevelop(LibRaw &,const DecodeOptions &, ImageData &, const float *, unsigned, unsigned);
 #include <cwchar>
 #include <cstdlib>
 #include <cstring>
@@ -1501,6 +1501,9 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
         io.raw_color = 0;
     }
     const bool dual = opt.colorMode == 1 && profile::dual(*raw);
+    if(opt.cancel) raw->set_progress_handler([](void *user,LibRaw_progress,int,int)->int {
+        return static_cast<const DecodeOptions*>(user)->cancelled()?1:0;
+    },const_cast<DecodeOptions*>(&opt));
     const double unpackStart = NowMs();
     r = raw->unpack();
     double t2 = NowMs();
@@ -1542,8 +1545,8 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
         return true;
     }
 
-    if(opt.metal && opt.quality==11 && !opt.noiseReduction && correction.table.empty()
-        && MetalDevelop(*raw,opt,*img)){
+    if(opt.metal && opt.quality==11 && !opt.noiseReduction
+        && MetalDevelop(*raw,opt,*img,correction.table.data(),correction.hues,correction.sats)){
         ExtractExif(*raw,path,img->exif);
         img->exif.width=img->w; img->exif.height=img->h;
         img->totalMs=NowMs()-t0;
@@ -1558,9 +1561,6 @@ static bool DecodeAttempt(bool allowResident,const std::wstring &path, const Dec
 
     img->dualProfile = dual;
     img->externalDcp=external;
-    if(opt.cancel) raw->set_progress_handler([](void *user,LibRaw_progress,int,int)->int {
-        return static_cast<const DecodeOptions*>(user)->cancelled()?1:0;
-    },const_cast<DecodeOptions*>(&opt));
     r = raw->dcraw_process();
     double t3 = NowMs();
     if (r != LIBRAW_SUCCESS) {
