@@ -2,10 +2,11 @@
 
 RawLens 自有代码采用 [GPL-3.0-only](LICENSE)。下列项目保留各自版权及许可。
 
-## macOS 2.0.14 解码依赖
+## macOS 2.0.16 解码依赖
 
 - [LibRaw 0.23.0 Snapshot202611](https://github.com/LibRaw/LibRaw/tree/2dba47617082c23ac149d4840457c468f0f5e632) 取自 2026-12-21 的上游提交，收录在 third_party/LibRaw-202611。本构建选用 LGPL 2.1，保留版权声明及两个上游许可文件。X3F 代码的 BSD 条款见 LICENSE.X3F。
 - 2026-12-23 对 src/decoders 下 crx.cpp、decoders_dcraw.cpp 和 decoders_libraw_dcrdefs.cpp 移植分量并行、独立位读取和 Sony 无损分块读取。对 fuji_compressed.cpp 与 pana8.cpp 保护共享读指针，对 nikonhe.cpp 加入内存、尺寸和并行错误检查。分块调度见 macOS/ParallelRaw.h。
+- 2026-12-26 在 src/demosaic/dht_demosaic.cpp 中通过 Grand Central Dispatch 并行计算 DHT 相互独立的行，并在每个阶段之间响应取消。依赖相邻像素写入顺序的处理仍逐行执行。
 - [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/tree/3.2.2) 为部分压缩 RAW 提供 JPEG 解码，使用 Apple Silicon NEON。third_party/libjpeg-turbo-3.2.2 保留 jpeg-static 所用上游源文件。sources.txt 与 arm64 配置取自部署目标 macOS 13 的静态构建。授权说明见 README.ijg 和 LICENSE.libjpeg-turbo.md。
 - This software is based in part on the work of the Independent JPEG Group.
 - macOS 使用系统 zlib、ImageIO、Metal 与 Core Image。随附完整构建脚本，可修改并重新链接这些源码依赖。

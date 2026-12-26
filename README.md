@@ -5,12 +5,22 @@
 <p align="center"><strong>放大看焦点，左右比连拍，一键留下原片。</strong></p>
 <p align="center">macOS 版作者 <strong>Jingtian.W</strong>　·　Apple Silicon　·　macOS 13+</p>
 <p align="center">
-  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.15/RawLens-2.0.15-arm64.dmg"><strong>下载 2.0.15 安装镜像（DMG）</strong></a>
-  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.15">更新记录与校验值</a>
+  <a href="https://github.com/a86492135/RawLens-MacOS/releases/download/v2.0.17/RawLens-2.0.17-arm64.dmg"><strong>下载 2.0.17 安装镜像（DMG）</strong></a>
+  　·　<a href="https://github.com/a86492135/RawLens-MacOS/releases/tag/v2.0.17">更新记录与校验值</a>
   　·　<a href="macOS/使用说明.txt">完整使用说明</a>
 </p>
 
 ![单张模式操作示意图。① 切换网格，② 单击要检查的细节，③ 胶片条切换照片，④ 评分和保留。](docs/mac-guide.svg)
+
+## 2.0.17 更新
+
+在单张预览中按 **⌘J**，查看相机记录的对焦点。按 **⇧⌘J** 放大到首个对焦点，按 **F** 看全图。已用索尼 ARW、佳能 CR3、尼康 NEF 样片验证。对焦框反映拍摄时的相机记录，判断主体是否清晰仍需查看原图。
+
+默认使用 Metal 显影，CPU 负责文件解包并在需要时接替显影。连按方向键时优先预读前进方向的相机预览，反向切换时复用缓存。放大后优先载入当前可见的细节。
+
+本分支的 Mac 首页使用原创生成的日照金山背景，支持从磁盘、存储卡和最近打开的目录开始选片。大目录分批读取星级，网格和胶片条共享缩略图，按住方向键时优先显示当前选择。停止切换后恢复高分辨率显影和相邻照片预取。
+
+本次发布的 RawLens.app 已使用 Developer ID Application 签名并通过 Apple 公证，公证票据已附在应用内。安装镜像可按下方 SHA-256 校验。详见[性能测试和构建说明](macOS/README.md)。
 
 ## 2.0.15 更新
 
@@ -33,18 +43,18 @@
 请从本仓库的 Releases 下载，核对发布页的 SHA-256。首次启动时 macOS 可能会询问是否打开从互联网下载的应用。仅支持 Apple 芯片的 Mac。也可以[从源码构建](macOS/README.md)。
 
 <details>
-<summary>校验 2.0.15 安装镜像</summary>
+<summary>校验 2.0.17 安装镜像</summary>
 
 在终端运行下面的命令。如果文件保存在其他目录，请将命令中的路径换成实际位置。
 
 ```bash
-shasum -a 256 ~/Downloads/RawLens-2.0.15-arm64.dmg
+shasum -a 256 ~/Downloads/RawLens-2.0.17-arm64.dmg
 ```
 
 结果开头的 64 位校验值应与下方一致。
 
 ```text
-68ec4462b6712d289d0703dcb12a357188cb1919318e2ba8a418a8dadb1d19d8
+cb003f53bc81805993a230191f1ff187f66d4f034882c2706278397c31a621b5
 ```
 
 </details>
